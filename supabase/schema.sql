@@ -3,8 +3,9 @@
 -- Safe to run on a fresh database or re-run idempotently.
 -- ============================================================
 
--- 1. Enable UUID extension
+-- 1. Enable UUID extension & ensure public schema is accessible
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 
 -- ============================================================
 -- TABLE: user_profiles
@@ -384,3 +385,46 @@ $$;
 
 REVOKE ALL ON FUNCTION public.transfer_savings_goal(UUID, NUMERIC, TEXT, TEXT, INTEGER, INTEGER) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.transfer_savings_goal(UUID, NUMERIC, TEXT, TEXT, INTEGER, INTEGER) TO authenticated;
+
+-- ============================================================
+-- TABLE & SCHEMA GRANTS (Required by PostgreSQL/PostgREST before RLS runs)
+-- Without these GRANTs, Postgres rejects queries with 42501 "permission denied for table ..."
+-- ============================================================
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+
+REVOKE ALL ON TABLE public.user_profiles FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.user_profiles TO authenticated;
+GRANT ALL ON TABLE public.user_profiles TO service_role;
+
+REVOKE ALL ON TABLE public.categories FROM PUBLIC;
+GRANT SELECT ON TABLE public.categories TO anon, authenticated;
+GRANT ALL ON TABLE public.categories TO service_role;
+
+REVOKE ALL ON TABLE public.transactions FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.transactions TO authenticated;
+GRANT ALL ON TABLE public.transactions TO service_role;
+
+REVOKE ALL ON TABLE public.budgets FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.budgets TO authenticated;
+GRANT ALL ON TABLE public.budgets TO service_role;
+
+REVOKE ALL ON TABLE public.savings_goals FROM anon, PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.savings_goals TO authenticated;
+GRANT ALL ON TABLE public.savings_goals TO service_role;
+
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
+
+-- ============================================================
+-- BACKFILL: Create user_profiles for any users who signed up before schema ran
+-- ============================================================
+INSERT INTO public.user_profiles (id, email, name)
+SELECT
+  id,
+  email,
+  COALESCE(
+    NULLIF(TRIM(raw_user_meta_data->>'full_name'), ''),
+    NULLIF(TRIM(raw_user_meta_data->>'name'), ''),
+    split_part(email, '@', 1)
+  )
+FROM auth.users
+ON CONFLICT (id) DO NOTHING;

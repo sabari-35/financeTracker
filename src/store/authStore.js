@@ -145,10 +145,24 @@ export const useAuthStore = create((set, get) => ({
 
     if (Object.keys(cleanUpdates).length === 0) return get().profile
 
+    const fallbackName =
+      user?.user_metadata?.full_name?.trim() ||
+      user?.user_metadata?.name?.trim() ||
+      user?.email?.split('@')[0] ||
+      'User'
+
+    // Use upsert so even if user_profiles row did not exist yet, saving works atomically
     const { data, error } = await supabase
       .from('user_profiles')
-      .update(cleanUpdates)
-      .eq('id', user.id)
+      .upsert(
+        {
+          id: user.id,
+          email: user.email || null,
+          name: get().profile?.name || fallbackName,
+          ...cleanUpdates,
+        },
+        { onConflict: 'id' }
+      )
       .select()
       .single()
 

@@ -217,18 +217,23 @@ export default function Budget() {
 
   const saveProfile = async (patch) => {
     try {
-      await updateProfile(patch)
+      const updated = await updateProfile(patch)
+      if (updated) {
+        setMonthlyBudget(Number(updated.monthly_budget || 0))
+        setAlertThreshold(Number(updated.alert_threshold || 80))
+        setCashBalance(Number(updated.cash_balance || 0))
+        setUpiBalance(Number(updated.upi_balance || 0))
+        setCardBalance(Number(updated.card_balance || 0))
+      }
       toast.success('Saved ✓')
     } catch (e) {
       toast.error(e.message || 'Failed to save')
       // Revert local state to DB profile on error
-      if (profile) {
-        setMonthlyBudget(Number(profile.monthly_budget || 0))
-        setAlertThreshold(Number(profile.alert_threshold || 80))
-        setCashBalance(Number(profile.cash_balance || 0))
-        setUpiBalance(Number(profile.upi_balance || 0))
-        setCardBalance(Number(profile.card_balance || 0))
-      }
+      setMonthlyBudget(Number(profile?.monthly_budget || 0))
+      setAlertThreshold(Number(profile?.alert_threshold || 80))
+      setCashBalance(Number(profile?.cash_balance || 0))
+      setUpiBalance(Number(profile?.upi_balance || 0))
+      setCardBalance(Number(profile?.card_balance || 0))
     }
   }
 
@@ -327,7 +332,7 @@ export default function Budget() {
                   label:   `${w.label} Balance (₹)`,
                   current: bal,
                   hint:    `Spent this month: ₹${(spentByMethod[w.payKey] || 0).toLocaleString('en-IN')}`,
-                  onConfirm: v => { setBal(v); saveProfile({ [w.key]: v }) },
+                  onConfirm: v => saveProfile({ [w.key]: v }),
                 })}
               />
             )
@@ -356,7 +361,7 @@ export default function Budget() {
               label:   'Monthly Budget (₹)',
               current: monthlyBudget,
               hint:    'This is your overall spending cap for the month.',
-              onConfirm: v => { setMonthlyBudget(v); saveProfile({ monthly_budget: v }) },
+              onConfirm: v => saveProfile({ monthly_budget: v }),
             })}
           />
           {/* Alert threshold */}
