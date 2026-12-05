@@ -81,6 +81,7 @@ BEGIN
       split_part(NEW.email, '@', 1)
     )
   )
+  
   ON CONFLICT (id) DO NOTHING;
   RETURN NEW;
 END;
