@@ -2,10 +2,10 @@ import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import { Download, ChevronLeft, ChevronRight, IndianRupee, Landmark, ShieldCheck, Flame, Banknote, Smartphone, CreditCard } from 'lucide-react'
 import toast from 'react-hot-toast'
-import jsPDF from 'jspdf'
-import html2canvas from 'html2canvas'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
+import { useThemeStore } from '../store/themeStore'
+import { getSpentByMethod } from '../lib/dateUtils'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import CircularProgress from '../components/ui/CircularProgress'
@@ -18,23 +18,36 @@ const COLORS = ['#F97316','#22C55E','#3B82F6','#A855F7','#EF4444','#F59E0B','#EC
 export default function Reports() {
   const user = useAuthStore(state => state.user)
   const profile = useAuthStore(state => state.profile)
+  const dark = useThemeStore(state => state.dark)
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const getStats = useFinanceStore(state => state.getStats)
   const getMonthTransactions = useFinanceStore(state => state.getMonthTransactions)
-  const categories = useFinanceStore(state => state.categories)
   const transactions = useFinanceStore(state => state.transactions)
+
+  const now = new Date()
+  const currentMonthIdx = now.getMonth()
+  const currentYear = now.getFullYear()
+
   const [showAdd, setShowAdd] = useState(false)
-  const [viewMonth, setViewMonth] = useState(new Date().getMonth())
-  const [viewYear, setViewYear] = useState(new Date().getFullYear())
+  const [viewMonth, setViewMonth] = useState(currentMonthIdx)
+  const [viewYear, setViewYear] = useState(currentYear)
   const [exporting, setExporting] = useState(false)
   const reportRef = useRef(null)
 
+  const isCurrentMonth = viewYear === currentYear && viewMonth === currentMonthIdx
+
   useEffect(() => {
     if (user?.id) fetchAll(user.id)
-  }, [user?.id])
+  }, [user?.id, fetchAll])
 
   const stats = useMemo(() => getStats(viewMonth + 1, viewYear), [viewMonth, viewYear, transactions, getStats])
   const monthTxs = useMemo(() => getMonthTransactions(viewMonth + 1, viewYear), [viewMonth, viewYear, transactions, getMonthTransactions])
+
+  // Current month transactions always used for live Wallet Net Worth (never mix historical spend with today's wallet balance)
+  const currentMonthTxs = useMemo(
+    () => getMonthTransactions(currentMonthIdx + 1, currentYear),
+    [currentMonthIdx, currentYear, transactions, getMonthTransactions]
+  )
 
   // Pie chart data
   const pieData = useMemo(() => {
@@ -69,22 +82,42 @@ export default function Reports() {
     else setViewMonth(m => m - 1)
   }
   const nextMonth = () => {
-    const now = new Date()
-    if (viewYear === now.getFullYear() && viewMonth === now.getMonth()) return
+    if (isCurrentMonth) return
     if (viewMonth === 11) { setViewMonth(0); setViewYear(y => y + 1) }
     else setViewMonth(m => m + 1)
   }
 
   const exportPDF = async () => {
-    if (!reportRef.current) return
+    if (!reportRef.current || exporting) return
     setExporting(true)
     try {
-      const canvas = await html2canvas(reportRef.current, { scale: 2, backgroundColor: '#F0F0F0' })
+      // Dynamic import slashes initial Reports bundle by ~300 kB
+      const [{ default: html2canvas }, { default: jsPDF }] = await Promise.all([
+        import('html2canvas'),
+        import('jspdf'),
+      ])
+
+      const bgColor = dark ? '#1A1A1A' : '#F0F0F0'
+      const canvas = await html2canvas(reportRef.current, { scale: 2, backgroundColor: bgColor })
       const imgData = canvas.toDataURL('image/png')
       const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
       const pdfWidth = pdf.internal.pageSize.getWidth()
-      const pdfHeight = (canvas.height * pdfWidth) / canvas.width
-      pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, Math.min(pdfHeight, 297))
+      const pageHeight = pdf.internal.pageSize.getHeight()
+      const imgHeight = (canvas.height * pdfWidth) / canvas.width
+
+      let heightLeft = imgHeight
+      let position = 0
+
+      pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, imgHeight)
+      heightLeft -= pageHeight
+
+      while (heightLeft > 0) {
+        position = heightLeft - imgHeight
+        pdf.addPage()
+        pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, imgHeight)
+        heightLeft -= pageHeight
+      }
+
       pdf.save(`FinanceReport_${MONTHS[viewMonth]}_${viewYear}.pdf`)
       toast.success('PDF exported! 📄')
     } catch (err) {
@@ -104,26 +137,15 @@ export default function Reports() {
     )
   }
 
-  const budget = profile?.monthly_budget || 0
-  // Spending per method for the viewed month
-  const spentByMethod = useMemo(() => {
-    const s = { cash: 0, upi: 0, card: 0 }
-    monthTxs.forEach(t => {
-      const m = t.payment_method || 'upi'
-      s[m] = (s[m] || 0) + Number(t.amount)
-    })
-    return s
-  }, [monthTxs])
-  const cashLeft = (profile?.cash_balance || 0) - spentByMethod.cash
-  const upiLeft  = (profile?.upi_balance  || 0) - spentByMethod.upi
-  const cardLeft = (profile?.card_balance  || 0) - spentByMethod.card
-  // True net worth = actual remaining money across all wallets after this month's spending
+  const budget = Number(profile?.monthly_budget || 0)
+  const currentSpentByMethod = useMemo(() => getSpentByMethod(currentMonthTxs), [currentMonthTxs])
+  const cashLeft = Number(profile?.cash_balance || 0) - currentSpentByMethod.cash
+  const upiLeft  = Number(profile?.upi_balance  || 0) - currentSpentByMethod.upi
+  const cardLeft = Number(profile?.card_balance || 0) - currentSpentByMethod.card
+  // Live remaining money across all wallets
   const netWorth = Math.max(0, cashLeft) + Math.max(0, upiLeft) + Math.max(0, cardLeft)
-  // Budget left = what's remaining of your set spending limit
   const budgetLeft = budget - stats.totalSpent
 
-  // BUG-02 FIX: useMemo must NEVER be called inside an IIFE/callback inside JSX.
-  // Moved transaction count by payment method to a proper top-level useMemo.
   const txCountByMethod = useMemo(() => {
     const c = { cash: 0, upi: 0, card: 0 }
     monthTxs.forEach(t => {
@@ -142,11 +164,21 @@ export default function Reports() {
         <div className="flex items-center justify-between mb-4">
           <div className="section-title mb-0">Monthly Report</div>
           <div className="flex items-center gap-2 neu-card-sm px-3 py-1.5">
-            <button onClick={prevMonth} className="p-1"><ChevronLeft size={16} style={{ color: 'var(--sub)' }} /></button>
+            <button onClick={prevMonth} className="p-1" aria-label="Previous month">
+              <ChevronLeft size={16} style={{ color: 'var(--sub)' }} />
+            </button>
             <span className="text-xs font-bold" style={{ color: 'var(--text)' }}>
               {MONTHS[viewMonth].slice(0,3)} {viewYear}
             </span>
-            <button onClick={nextMonth} className="p-1"><ChevronRight size={16} style={{ color: 'var(--sub)' }} /></button>
+            <button
+              onClick={nextMonth}
+              disabled={isCurrentMonth}
+              className="p-1"
+              aria-label="Next month"
+              style={{ opacity: isCurrentMonth ? 0.3 : 1, cursor: isCurrentMonth ? 'not-allowed' : 'pointer' }}
+            >
+              <ChevronRight size={16} style={{ color: 'var(--sub)' }} />
+            </button>
           </div>
         </div>
 
@@ -157,13 +189,20 @@ export default function Reports() {
               { label: 'Total Spent', val: stats.totalSpent, color: '#F97316', icon: <IndianRupee size={26} strokeWidth={2.5} color="#F97316" /> },
               { label: 'Necessary', val: stats.necessary, color: '#22C55E', icon: <ShieldCheck size={26} strokeWidth={2.5} color="#22C55E" /> },
               { label: 'Unnecessary', val: stats.unnecessary, color: '#EF4444', icon: <Flame size={26} strokeWidth={2.5} color="#EF4444" /> },
-              { label: 'Budget Left', val: budgetLeft, color: budgetLeft >= 0 ? '#3B82F6' : '#EF4444', icon: <Landmark size={26} strokeWidth={2} color={budgetLeft >= 0 ? '#3B82F6' : '#EF4444'} />, sub: 'Remaining limit' },
+              {
+                label: 'Budget Left',
+                val: budget > 0 ? budgetLeft : 0,
+                signed: budget > 0 && budgetLeft < 0,
+                color: budget <= 0 ? 'var(--sub)' : budgetLeft >= 0 ? '#3B82F6' : '#EF4444',
+                icon: <Landmark size={26} strokeWidth={2} color={budget <= 0 ? '#6B7280' : budgetLeft >= 0 ? '#3B82F6' : '#EF4444'} />,
+                sub: budget > 0 ? (budgetLeft >= 0 ? 'Remaining limit' : 'Over limit') : 'No budget set'
+              },
             ].map(s => (
               <div key={s.label} className="neu-card p-4">
                 <div className="icon-box mb-3" style={{ background: 'var(--card)' }}>{s.icon}</div>
                 <div className="text-xs font-medium mb-1" style={{ color: 'var(--sub)' }}>{s.label}</div>
                 <div className="text-2xl font-bold" style={{ color: s.color }}>
-                  ₹{Math.abs(s.val).toLocaleString('en-IN')}
+                  {s.signed ? '-' : ''}₹{Math.abs(s.val).toLocaleString('en-IN')}
                 </div>
                 {s.sub && <div className="text-[10px] mt-1" style={{ color: 'var(--sub)' }}>{s.sub}</div>}
               </div>
@@ -173,11 +212,11 @@ export default function Reports() {
           {/* Total Savings (Net Worth) — full width banner */}
           <div className="neu-card p-4 mb-3 flex items-center justify-between" style={{ borderLeft: '4px solid #A855F7' }}>
             <div>
-              <div className="text-xs font-bold mb-1" style={{ color: 'var(--sub)' }}>TOTAL SAVINGS (NET WORTH)</div>
+              <div className="text-xs font-bold mb-1" style={{ color: 'var(--sub)' }}>CURRENT WALLET NET WORTH</div>
               <div className="text-2xl font-bold" style={{ color: '#A855F7' }}>
                 ₹{netWorth.toLocaleString('en-IN')}
               </div>
-              <div className="text-[11px] mt-1" style={{ color: 'var(--sub)' }}>All months combined · wallet balance</div>
+              <div className="text-[11px] mt-1" style={{ color: 'var(--sub)' }}>Live balance across Cash, UPI &amp; Card</div>
             </div>
             <div className="icon-box" style={{ background: 'var(--card)' }}>
               <Landmark size={28} strokeWidth={2} color="#A855F7" />
@@ -238,11 +277,11 @@ export default function Reports() {
             <div className="flex justify-between items-center mb-3">
               <div>
                 <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>Transactions</div>
-                <div className="text-xs" style={{ color: 'var(--sub)' }}>This month</div>
+                <div className="text-xs" style={{ color: 'var(--sub)' }}>{MONTHS[viewMonth]} {viewYear}</div>
               </div>
               <div className="text-2xl font-bold" style={{ color: '#F97316' }}>{monthTxs.length}</div>
             </div>
-            
+
             {monthTxs.length > 0 && (
               <div className="flex items-center justify-between border-t pt-3" style={{ borderColor: 'var(--shadow-dark)' }}>
                 <div className="flex-1 text-center flex flex-col items-center">

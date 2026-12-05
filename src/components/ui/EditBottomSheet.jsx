@@ -1,18 +1,33 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
+import toast from 'react-hot-toast'
 
 /**
  * EditBottomSheet
  * Props:
  *   open       – boolean
  *   onClose    – () => void
- *   onConfirm  – (value: number) => void
+ *   onConfirm  – (value: number | string) => void | Promise<void>
  *   title      – string, e.g. "Edit Cash Balance"
  *   label      – string, e.g. "Cash Balance (₹)"
- *   current    – number, current value
+ *   current    – number | string, current value
  *   hint       – optional string shown below the input
+ *   min        – optional minimum number (default 0 for number inputs)
+ *   maxLength  – optional max string length (default 200 for text inputs)
  */
-export default function EditBottomSheet({ open, onClose, onConfirm, title, label, current, hint, inputType = 'number', prefix = '₹' }) {
+export default function EditBottomSheet({
+  open,
+  onClose,
+  onConfirm,
+  title,
+  label,
+  current,
+  hint,
+  inputType = 'number',
+  prefix = '₹',
+  min = 0,
+  maxLength = 200,
+}) {
   const [value, setValue] = useState(current ?? (inputType === 'number' ? 0 : ''))
   const inputRef = useRef(null)
 
@@ -20,15 +35,28 @@ export default function EditBottomSheet({ open, onClose, onConfirm, title, label
   useEffect(() => {
     if (open) {
       setValue(current ?? (inputType === 'number' ? 0 : ''))
-      setTimeout(() => inputRef.current?.focus(), 150)
+      const timer = setTimeout(() => inputRef.current?.focus(), 150)
+      return () => clearTimeout(timer)
     }
   }, [open, current, inputType])
 
   if (!open) return null
 
   const handleConfirm = () => {
-    const finalValue = inputType === 'number' ? (Number(value) || 0) : value;
-    onConfirm(finalValue)
+    if (inputType === 'number') {
+      const num = value === '' ? 0 : Number(value)
+      if (!Number.isFinite(num)) {
+        toast.error('Please enter a valid number')
+        return
+      }
+      if (min !== undefined && num < min) {
+        toast.error(min > 0 ? `Value must be at least ₹${min}` : 'Value cannot be negative')
+        return
+      }
+      onConfirm(Math.round(num * 100) / 100)
+    } else {
+      onConfirm(String(value ?? '').trim())
+    }
     onClose()
   }
 
@@ -82,7 +110,9 @@ export default function EditBottomSheet({ open, onClose, onConfirm, title, label
             <input
               ref={inputRef}
               type={inputType}
-              min={inputType === 'number' ? 0 : undefined}
+              min={inputType === 'number' ? min : undefined}
+              step={inputType === 'number' ? 'any' : undefined}
+              maxLength={inputType === 'text' ? maxLength : undefined}
               value={value}
               onChange={e => setValue(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') handleConfirm() }}

@@ -1,9 +1,20 @@
 import React from 'react'
 
-export default function BudgetHealthBar({ spent, budget }) {
+export default function BudgetHealthBar({ spent, budget, threshold = 80 }) {
+  const safeThreshold = Math.min(95, Math.max(50, Number(threshold) || 80))
+  const warnStart = Math.max(40, safeThreshold - 20)
   const pct = budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : 0
-  const color = pct < 60 ? '#22C55E' : pct < 85 ? '#F59E0B' : '#EF4444'
-  const label = pct < 60 ? 'On track 🟢' : pct < 85 ? 'Watch out ⚠️' : 'Over budget 🔴'
+  const color = pct < warnStart ? '#22C55E' : pct < safeThreshold ? '#F59E0B' : '#EF4444'
+  const label =
+    budget <= 0
+      ? 'Set a monthly budget in Budget tab'
+      : pct < warnStart
+        ? 'On track 🟢'
+        : pct < safeThreshold
+          ? 'Watch out ⚠️'
+          : pct >= 100
+            ? 'Over budget 🔴'
+            : `Near limit (${safeThreshold}% alert) 🔔`
 
   return (
     <div className="neu-card p-4 mb-4">

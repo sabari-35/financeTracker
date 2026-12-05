@@ -20,14 +20,19 @@ export default function Login() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!email || !password) { toast.error('Enter email and password'); return }
+    const cleanEmail = email.trim()
+    if (!cleanEmail || !password) { toast.error('Enter email and password'); return }
+    if (mode === 'signup' && password.length < 6) {
+      toast.error('Password must be at least 6 characters')
+      return
+    }
     setLoading(true)
     try {
       if (mode === 'login') {
-        await signIn(email, password)
+        await signIn(cleanEmail, password)
         toast.success('Welcome back! 👋')
       } else {
-        await signUp(email, password, name)
+        await signUp(cleanEmail, password, name)
         toast.success('Account created! Check your email to verify.')
       }
     } catch (err) {

@@ -1,12 +1,11 @@
-import React, { useState } from 'react'
-import { X, ChevronLeft, AlertTriangle, Lock } from 'lucide-react'
+import React, { useState, useEffect, useMemo } from 'react'
+import { X, ChevronLeft, AlertTriangle, Lock, Repeat } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../../store/authStore'
 import { useFinanceStore } from '../../store/financeStore'
+import { toLocalDateString, getSpentByMethod } from '../../lib/dateUtils'
 
 const CATEGORIES = [
-  // BUG-08 FIX: default_type must match schema.sql seed data exactly.
-  // Food is 'necessary' in DB — was wrongly 'unnecessary' in this fallback.
   { name: 'Food',          icon: '🍕', default_type: 'necessary' },
   { name: 'Transport',     icon: '🚗', default_type: 'necessary' },
   { name: 'Shopping',      icon: '🛍️', default_type: 'unnecessary' },
@@ -49,7 +48,16 @@ function BlockedOverlay({ error, onClose }) {
 
 export default function QuickAddModal({ onClose }) {
   const { user, profile } = useAuthStore()
-  const { addTransaction, categories, budgets, getStats, getMonthTransactions, getCategorySpend } = useFinanceStore()
+  const {
+    addTransaction,
+    fetchAll,
+    categories,
+    budgets,
+    transactions,
+    getStats,
+    getMonthTransactions,
+    getCategorySpend,
+  } = useFinanceStore()
 
   const [step,             setStep]             = useState(1)
   const [selectedCategory, setSelectedCategory] = useState(null)
@@ -57,6 +65,7 @@ export default function QuickAddModal({ onClose }) {
   const [type,             setType]             = useState('unnecessary')
   const [note,             setNote]             = useState('')
   const [payment,          setPayment]          = useState('upi')
+  const [isRecurring,      setIsRecurring]      = useState(false)
   const [loading,          setLoading]          = useState(false)
   const [blockError,       setBlockError]       = useState(null)
 
@@ -64,59 +73,78 @@ export default function QuickAddModal({ onClose }) {
   const month = now.getMonth() + 1
   const year  = now.getFullYear()
 
+  // Ensure DB categories with real UUIDs are loaded
+  useEffect(() => {
+    if (user?.id && (!categories.length || !categories[0]?.id)) {
+      fetchAll(user.id, { force: true })
+    }
+  }, [user?.id, categories, fetchAll])
+
   const dbCategories = categories.length ? categories : CATEGORIES
+
+  const monthTxs = useMemo(
+    () => getMonthTransactions(month, year),
+    [month, year, transactions, getMonthTransactions]
+  )
+
+  const spentByMethod = useMemo(() => getSpentByMethod(monthTxs), [monthTxs])
+
+  const anyWalletConfigured =
+    Number(profile?.cash_balance || 0) > 0 ||
+    Number(profile?.upi_balance  || 0) > 0 ||
+    Number(profile?.card_balance || 0) > 0
 
   /* ── Hard limit checks ──────────────────────────────────────── */
   const getBlockReason = (amt, paymentMethod) => {
     const num = Number(amt)
-    if (!num || num <= 0) return null
+    if (!Number.isFinite(num) || num <= 0) return null
 
     // 1. Monthly budget check
-    const monthlyBudget = profile?.monthly_budget || 0
+    const monthlyBudget = Number(profile?.monthly_budget || 0)
     if (monthlyBudget > 0) {
-      const stats      = getStats(month, year)
-      const newTotal   = stats.totalSpent + num
+      const stats    = getStats(month, year)
+      const newTotal = stats.totalSpent + num
       if (newTotal > monthlyBudget) {
         const remaining = monthlyBudget - stats.totalSpent
         return remaining <= 0
-          ? `Your monthly budget of ₹${monthlyBudget.toLocaleString('en-IN')} is already exhausted. Add more budget in Settings to continue.`
+          ? `Your monthly budget of ₹${monthlyBudget.toLocaleString('en-IN')} is already exhausted. Increase your budget to continue.`
           : `This ₹${num.toLocaleString('en-IN')} expense exceeds your monthly budget. You only have ₹${remaining.toLocaleString('en-IN')} left this month.`
       }
     }
 
-    // 2. Wallet balance check for the chosen payment method
+    // 2. Wallet balance check (enforced whenever user has configured any wallet balance)
     const walletKey     = WALLET_KEY[paymentMethod]
-    const walletBalance = profile?.[walletKey] || 0
-    if (walletBalance > 0) {
-      // Calculate already spent from this wallet this month
-      const monthTxs   = getMonthTransactions(month, year)
-      const walletSpent = monthTxs
-        .filter(t => t.payment_method === paymentMethod)
-        .reduce((s, t) => s + Number(t.amount), 0)
-      const remaining = walletBalance - walletSpent
+    const walletBalance = Number(profile?.[walletKey] || 0)
+    if (anyWalletConfigured) {
+      const walletSpent = spentByMethod[paymentMethod] || 0
+      const remaining   = walletBalance - walletSpent
       if (num > remaining) {
         const label = PAYMENT_LABELS[paymentMethod]
         return remaining <= 0
-          ? `Your ${label} balance is fully spent (₹${walletBalance.toLocaleString('en-IN')} total). Add funds to continue using ${label}.`
+          ? `Your ${label} balance has no remaining funds (₹${walletBalance.toLocaleString('en-IN')} configured). Add funds to continue using ${label}.`
           : `Insufficient ${label} balance. You have ₹${remaining.toLocaleString('en-IN')} remaining but are trying to spend ₹${num.toLocaleString('en-IN')}.`
       }
     }
 
     // 3. Category budget check
     if (selectedCategory) {
-      const catBudget = budgets.find(b =>
-        b.categories?.name === selectedCategory.name && b.month === month && b.year === year
+      const catInDb   = dbCategories.find(c => c.name === selectedCategory.name)
+      const catBudget = budgets.find(
+        b =>
+          ((catInDb?.id && b.category_id === catInDb.id) || b.categories?.name === selectedCategory.name) &&
+          b.month === month &&
+          b.year === year
       )
-      if (catBudget && catBudget.limit_amount > 0) {
-        const catSpend  = getCategorySpend(month, year)
-        const catId     = dbCategories.find(c => c.name === selectedCategory.name)?.id
-        const catSpent  = catId ? (catSpend[catId] || 0) : 0
+      if (catBudget && Number(catBudget.limit_amount) > 0) {
+        const catSpend    = getCategorySpend(month, year)
+        const catSpent    = catInDb?.id ? (catSpend[catInDb.id] || 0) : 0
+        const limitAmt    = Number(catBudget.limit_amount)
         const newCatTotal = catSpent + num
-        if (newCatTotal > catBudget.limit_amount) {
-          const remaining = catBudget.limit_amount - catSpent
+        if (newCatTotal > limitAmt) {
+          const remaining = limitAmt - catSpent
           return remaining <= 0
-            ? `Your ${selectedCategory.name} budget of ₹${catBudget.limit_amount.toLocaleString('en-IN')} is exhausted. Increase the limit in Budget page.`
-            : `This exceeds your ${selectedCategory.name} category limit by ₹${(newCatTotal - catBudget.limit_amount).toLocaleString('en-IN')}. Only ₹${remaining.toLocaleString('en-IN')} remaining.`
+            ? `Your ${selectedCategory.name} budget of ₹${limitAmt.toLocaleString('en-IN')} is exhausted. Increase the limit on the Budget page.`
+            : `This exceeds your ${selectedCategory.name} category limit by ₹${(newCatTotal - limitAmt).toLocaleString('en-IN')}. Only ₹${remaining.toLocaleString('en-IN')} remaining.`
         }
       }
     }
@@ -127,21 +155,37 @@ export default function QuickAddModal({ onClose }) {
   const handleCategorySelect = (cat) => {
     setSelectedCategory(cat)
     setType(cat.default_type || 'unnecessary')
+    setIsRecurring(cat.name === 'Subscriptions')
     setStep(2)
   }
 
   const handleNumpad = (val) => {
     if (val === 'back') {
       setAmount(prev => prev.slice(0, -1))
-    } else if (val === '.' && amount.includes('.')) {
       return
-    } else if (amount.length < 8) {
-      setAmount(prev => prev + val)
     }
+    if (val === '.') {
+      if (amount.includes('.')) return
+      setAmount(prev => (prev === '' ? '0.' : prev + '.'))
+      return
+    }
+    setAmount(prev => {
+      // Prevent leading multiple zeros (e.g., "00" or "05")
+      if (prev === '0' && val === '0') return prev
+      const next = prev === '0' ? val : prev + val
+      // Cap total length and max 2 decimal places
+      if (next.length > 9) return prev
+      if (!/^\d+(\.\d{0,2})?$/.test(next)) return prev
+      return next
+    })
   }
 
   const handleNext = () => {
-    if (!amount || Number(amount) <= 0) { toast.error('Enter a valid amount'); return }
+    const num = Number(amount)
+    if (!amount || !Number.isFinite(num) || num <= 0) {
+      toast.error('Enter a valid amount')
+      return
+    }
     setStep(3)
   }
 
@@ -149,18 +193,25 @@ export default function QuickAddModal({ onClose }) {
     const block = getBlockReason(amount, payment)
     if (block) { setBlockError(block); return }
 
+    const catInDb = dbCategories.find(c => c.name === selectedCategory.name)
+    if (!catInDb?.id) {
+      toast.error('Categories are still loading — please try again in a second')
+      if (user?.id) fetchAll(user.id, { force: true })
+      return
+    }
+
     setLoading(true)
     try {
-      const catInDb = dbCategories.find(c => c.name === selectedCategory.name)
       await addTransaction({
-        user_id:      user.id,
-        category_id:  catInDb?.id || null,
-        amount:       Number(amount),
+        user_id:        user.id,
+        category_id:    catInDb.id,
+        amount:         Number(amount),
         type,
-        note:         note || null,
+        note:           note || null,
         payment_method: payment,
-        date:         now.toISOString().split('T')[0],
-        is_recurring: selectedCategory.name === 'Subscriptions',
+        // Use local date (YYYY-MM-DD), never UTC toISOString() which shifts near midnight
+        date:           toLocalDateString(new Date()),
+        is_recurring:   isRecurring,
       })
       toast.success('Transaction added! ✅')
       onClose()
@@ -171,16 +222,15 @@ export default function QuickAddModal({ onClose }) {
     }
   }
 
+  const currentBlockReason = step === 4 ? getBlockReason(amount, payment) : null
+
   /* ── Payment method button: show remaining balance ──────────── */
   const WalletChip = ({ method }) => {
-    const walletKey  = WALLET_KEY[method]
-    const balance    = profile?.[walletKey] || 0
-    const monthTxs  = getMonthTransactions(month, year)
-    const spent      = monthTxs
-      .filter(t => t.payment_method === method)
-      .reduce((s, t) => s + Number(t.amount), 0)
-    const remaining  = balance - spent
-    const insufficient = balance > 0 && Number(amount) > remaining
+    const walletKey    = WALLET_KEY[method]
+    const balance      = Number(profile?.[walletKey] || 0)
+    const spent        = spentByMethod[method] || 0
+    const remaining    = balance - spent
+    const insufficient = anyWalletConfigured && Number(amount) > remaining
 
     return (
       <button
@@ -193,13 +243,16 @@ export default function QuickAddModal({ onClose }) {
             : '4px 4px 8px var(--shadow-dark), -4px -4px 8px var(--shadow-light)',
           color:       payment === method ? '#fff' : 'var(--text)',
           border:      insufficient ? '2px solid #EF4444' : '2px solid transparent',
-          opacity:     balance > 0 && remaining <= 0 ? 0.5 : 1,
+          opacity:     anyWalletConfigured && remaining <= 0 ? 0.55 : 1,
         }}
       >
         <span className="text-base">{PAYMENT_LABELS[method].split(' ')[0]}</span>
         <span className="text-[10px] font-semibold">{PAYMENT_LABELS[method].split(' ')[1]}</span>
-        {balance > 0 && (
-          <span className="text-[9px] mt-0.5" style={{ color: payment === method ? '#ffefde' : (remaining > 0 ? '#22C55E' : '#EF4444') }}>
+        {anyWalletConfigured && (
+          <span
+            className="text-[9px] mt-0.5"
+            style={{ color: payment === method ? '#ffefde' : (remaining > 0 ? '#22C55E' : '#EF4444') }}
+          >
             {remaining > 0 ? `₹${remaining.toLocaleString('en-IN')}` : 'No funds'}
           </span>
         )}
@@ -333,7 +386,7 @@ export default function QuickAddModal({ onClose }) {
             </div>
           )}
 
-          {/* STEP 4: Note + Payment */}
+          {/* STEP 4: Note + Recurring + Payment */}
           {step === 4 && (
             <div className="animate-fade-in">
               <div className="text-center mb-5 text-sm" style={{ color: 'var(--sub)' }}>
@@ -344,12 +397,30 @@ export default function QuickAddModal({ onClose }) {
               </div>
 
               <input
-                className="neu-input mb-4"
+                className="neu-input mb-3"
                 placeholder="Add a note (optional)..."
                 value={note}
                 onChange={e => setNote(e.target.value)}
-                maxLength={80}
+                maxLength={120}
               />
+
+              {/* Recurring / Subscription toggle */}
+              <button
+                type="button"
+                onClick={() => setIsRecurring(r => !r)}
+                className="w-full mb-4 px-4 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold transition-all"
+                style={{
+                  background: isRecurring ? '#FFF0E6' : 'var(--card)',
+                  color: isRecurring ? '#F97316' : 'var(--sub)',
+                  boxShadow: 'inset 2px 2px 5px var(--shadow-dark), inset -2px -2px 5px var(--shadow-light)',
+                }}
+              >
+                <span className="flex items-center gap-2">
+                  <Repeat size={14} />
+                  Recurring monthly expense
+                </span>
+                <span>{isRecurring ? 'ON ✓' : 'OFF'}</span>
+              </button>
 
               <div className="section-title text-sm mb-3">Payment Method</div>
               <div className="flex gap-3 mb-6">
@@ -359,28 +430,24 @@ export default function QuickAddModal({ onClose }) {
               </div>
 
               {/* Live balance warning before confirm */}
-              {(() => {
-                const reason = getBlockReason(amount, payment)
-                if (!reason) return null
-                return (
-                  <div className="flex items-start gap-2 p-3 rounded-xl mb-4"
-                    style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
-                    <AlertTriangle size={16} className="mt-0.5 flex-shrink-0" style={{ color: '#EF4444' }} />
-                    <span className="text-xs leading-relaxed" style={{ color: '#EF4444' }}>{reason}</span>
-                  </div>
-                )
-              })()}
+              {currentBlockReason && (
+                <div className="flex items-start gap-2 p-3 rounded-xl mb-4"
+                  style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
+                  <AlertTriangle size={16} className="mt-0.5 flex-shrink-0" style={{ color: '#EF4444' }} />
+                  <span className="text-xs leading-relaxed" style={{ color: '#EF4444' }}>{currentBlockReason}</span>
+                </div>
+              )}
 
               <button
                 className="btn-primary w-full py-4 text-base"
                 onClick={handleConfirm}
-                disabled={loading || !!getBlockReason(amount, payment)}
+                disabled={loading || !!currentBlockReason}
                 style={{
-                  opacity: getBlockReason(amount, payment) ? 0.5 : 1,
-                  cursor:  getBlockReason(amount, payment) ? 'not-allowed' : 'pointer',
+                  opacity: currentBlockReason ? 0.5 : 1,
+                  cursor:  currentBlockReason ? 'not-allowed' : 'pointer',
                 }}
               >
-                {loading ? '⏳ Saving...' : getBlockReason(amount, payment) ? '🔒 Blocked — Insufficient Funds' : '✅ Confirm & Save'}
+                {loading ? '⏳ Saving...' : currentBlockReason ? '🔒 Blocked — Insufficient Funds' : '✅ Confirm & Save'}
               </button>
             </div>
           )}

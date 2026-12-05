@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowUpRight, ArrowDownRight, ChevronRight, Wallet, IndianRupee, ShieldCheck, Flame, Banknote, Smartphone, CreditCard, Landmark } from 'lucide-react'
+import { ArrowUpRight, ArrowDownRight, ChevronRight, Wallet, IndianRupee, ShieldCheck, Flame, Banknote, Smartphone, CreditCard, Landmark, RefreshCw } from 'lucide-react'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
+import { getSpentByMethod, formatLocalDate } from '../lib/dateUtils'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import StatCard from '../components/ui/StatCard'
@@ -18,6 +19,7 @@ export default function Dashboard() {
   const getMonthTransactions = useFinanceStore(state => state.getMonthTransactions)
   const transactions = useFinanceStore(state => state.transactions)
   const loading = useFinanceStore(state => state.loading)
+  const error = useFinanceStore(state => state.error)
   const [showAdd, setShowAdd] = useState(false)
   const navigate = useNavigate()
 
@@ -31,7 +33,7 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (user?.id) fetchAll(user.id)
-  }, [user?.id])
+  }, [user?.id, fetchAll])
 
   const stats = useMemo(() => getStats(month, year), [month, year, transactions, getStats])
   const lastStats = useMemo(() => getStats(lastMonth, lastYear), [lastMonth, lastYear, transactions, getStats])
@@ -39,22 +41,16 @@ export default function Dashboard() {
   const monthTxs = useMemo(() => getMonthTransactions(month, year), [month, year, transactions, getMonthTransactions])
   const recentTxs = useMemo(() => monthTxs.slice(0, 5), [monthTxs])
 
-  const budget = profile?.monthly_budget || 0
-  const balance = budget - stats.totalSpent
+  const budget = Number(profile?.monthly_budget || 0)
+  const alertThreshold = Number(profile?.alert_threshold || 80)
+  const balance = budget > 0 ? budget - stats.totalSpent : 0
 
   // Wallet spending this month
-  const spentByMethod = useMemo(() => {
-    const spent = { cash: 0, upi: 0, card: 0 }
-    monthTxs.forEach(t => {
-      const m = t.payment_method || 'upi'
-      spent[m] = (spent[m] || 0) + Number(t.amount)
-    })
-    return spent
-  }, [monthTxs])
-  
-  const cashLeft = (profile?.cash_balance || 0) - spentByMethod.cash
-  const upiLeft  = (profile?.upi_balance  || 0) - spentByMethod.upi
-  const cardLeft = (profile?.card_balance  || 0) - spentByMethod.card
+  const spentByMethod = useMemo(() => getSpentByMethod(monthTxs), [monthTxs])
+
+  const cashLeft = Number(profile?.cash_balance || 0) - spentByMethod.cash
+  const upiLeft  = Number(profile?.upi_balance  || 0) - spentByMethod.upi
+  const cardLeft = Number(profile?.card_balance || 0) - spentByMethod.card
 
   // True net worth = actual remaining money across all wallets after spending
   const netWorth = Math.max(0, cashLeft) + Math.max(0, upiLeft) + Math.max(0, cardLeft)
@@ -66,6 +62,18 @@ export default function Dashboard() {
       <div className="page-content">
         <Header />
 
+        {error && (
+          <div className="neu-card p-3 mb-4 flex items-center justify-between" style={{ borderLeft: '4px solid #EF4444' }}>
+            <span className="text-xs font-medium" style={{ color: '#EF4444' }}>{error}</span>
+            <button
+              onClick={() => user?.id && fetchAll(user.id, { force: true })}
+              className="neu-btn px-2.5 py-1 text-xs font-semibold flex items-center gap-1"
+            >
+              <RefreshCw size={12} /> Retry
+            </button>
+          </div>
+        )}
+
         {/* Stat Cards 2x2 */}
         {loading ? (
           <div className="grid grid-cols-2 gap-4 mb-4">
@@ -76,18 +84,20 @@ export default function Dashboard() {
         ) : (
           <div className="grid grid-cols-2 gap-4 mb-4">
             <StatCard
-              icon={<Wallet size={26} strokeWidth={2} color={balance >= 0 ? '#3B82F6' : '#EF4444'} />}
-              label="Total Balance"
-              value={`${balance >= 0 ? '' : '-'}${fmt(balance)}`}
-              sub="This month"
-              color={balance >= 0 ? '#3B82F6' : '#EF4444'}
+              icon={<Wallet size={26} strokeWidth={2} color={budget <= 0 ? '#6B7280' : balance >= 0 ? '#3B82F6' : '#EF4444'} />}
+              label="Budget Left"
+              value={budget > 0 ? `${balance >= 0 ? '' : '-'}${fmt(balance)}` : 'Not set'}
+              sub={budget > 0 ? 'This month' : 'Tap to set cap'}
+              color={budget <= 0 ? 'var(--sub)' : balance >= 0 ? '#3B82F6' : '#EF4444'}
+              onClick={() => navigate('/budget')}
             />
             <StatCard
               icon={<IndianRupee size={26} strokeWidth={2.5} color="#F97316" />}
               label="Total Spent"
               value={fmt(stats.totalSpent)}
-              sub={`${monthTxs.length} transactions`}
+              sub={`${monthTxs.length} transaction${monthTxs.length === 1 ? '' : 's'}`}
               color="#F97316"
+              onClick={() => navigate('/transactions')}
             />
             <StatCard
               icon={<ShieldCheck size={26} strokeWidth={2.5} color="#22C55E" />}
@@ -95,6 +105,7 @@ export default function Dashboard() {
               value={fmt(stats.necessary)}
               sub="Essential spend"
               color="#22C55E"
+              onClick={() => navigate('/transactions')}
             />
             <StatCard
               icon={<Flame size={26} strokeWidth={2.5} color="#EF4444" />}
@@ -102,7 +113,8 @@ export default function Dashboard() {
               value={fmt(stats.unnecessary)}
               sub="Could be reduced"
               color="#EF4444"
-              alert={stats.unnecessary > (budget * 0.3) ? '⚠️ High' : null}
+              alert={budget > 0 && stats.unnecessary > (budget * 0.3) ? '⚠️ High' : null}
+              onClick={() => navigate('/transactions')}
             />
           </div>
         )}
@@ -122,7 +134,7 @@ export default function Dashboard() {
         </div>
 
         {/* Wallet Strip */}
-        {(profile?.cash_balance > 0 || profile?.upi_balance > 0 || profile?.card_balance > 0) && (
+        {(Number(profile?.cash_balance || 0) > 0 || Number(profile?.upi_balance || 0) > 0 || Number(profile?.card_balance || 0) > 0) && (
           <div className="neu-card p-3 mb-4">
             <div className="text-xs font-bold mb-3" style={{ color: 'var(--sub)' }}>WALLET BALANCES</div>
             <div className="grid grid-cols-3 gap-2">
@@ -147,7 +159,7 @@ export default function Dashboard() {
         )}
 
         {/* Budget Health */}
-        <BudgetHealthBar spent={stats.totalSpent} budget={budget} />
+        <BudgetHealthBar spent={stats.totalSpent} budget={budget} threshold={alertThreshold} />
 
         {/* Spend Score */}
         <div className="neu-card p-4 mb-4 flex items-center justify-between">
@@ -197,7 +209,7 @@ export default function Dashboard() {
                     {tx.categories?.name || 'Other'}
                   </div>
                   <div className="text-[11px]" style={{ color: 'var(--sub)' }}>
-                    {tx.note || tx.payment_method?.toUpperCase()} • {new Date(tx.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                    {tx.note || tx.payment_method?.toUpperCase()} • {formatLocalDate(tx.date, { day: 'numeric', month: 'short' })}
                   </div>
                 </div>
                 <div className="text-right flex-shrink-0">

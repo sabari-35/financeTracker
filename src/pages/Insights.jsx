@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
-import { RefreshCw, TrendingDown, AlertCircle } from 'lucide-react'
+import { RefreshCw, AlertCircle } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
 import { getAISuggestions } from '../lib/geminiApi'
+import { parseLocalDate } from '../lib/dateUtils'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import QuickAddModal from '../components/QuickAdd/QuickAddModal'
@@ -25,13 +26,13 @@ function TipCard({ tip, index }) {
               {tip.category}
             </span>
             <span className="text-xs font-semibold" style={{ color: '#EF4444' }}>
-              -₹{tip.overspend_amount?.toLocaleString('en-IN')}
+              -₹{Number(tip.overspend_amount || 0).toLocaleString('en-IN')}
             </span>
           </div>
           <p className="text-sm mt-2 leading-relaxed" style={{ color: 'var(--text)' }}>{tip.suggestion}</p>
-          {tip.estimated_saving > 0 && (
+          {Number(tip.estimated_saving) > 0 && (
             <div className="mt-2 text-xs font-semibold px-2 py-1 rounded-full inline-block" style={{ background: '#DCFCE7', color: '#16A34A' }}>
-              💰 Could save ₹{tip.estimated_saving.toLocaleString('en-IN')}
+              💰 Could save ₹{Number(tip.estimated_saving).toLocaleString('en-IN')}
             </div>
           )}
         </div>
@@ -44,13 +45,19 @@ export default function Insights() {
   const user = useAuthStore(state => state.user)
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const transactions = useFinanceStore(state => state.transactions)
-  const categories = useFinanceStore(state => state.categories)
   const getMonthTransactions = useFinanceStore(state => state.getMonthTransactions)
   const getStats = useFinanceStore(state => state.getStats)
 
   const [showAdd, setShowAdd] = useState(false)
   const [aiTips, setAiTips] = useState([])
   const [aiLoading, setAiLoading] = useState(false)
+  const hasAutoFetchedRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const now = new Date()
   const month = now.getMonth() + 1
@@ -58,38 +65,16 @@ export default function Insights() {
 
   useEffect(() => {
     if (user?.id) fetchAll(user.id)
-  }, [user?.id])
+  }, [user?.id, fetchAll])
 
-  useEffect(() => {
-    if (transactions.length > 0 && aiTips.length === 0) {
-      fetchAITips()
-    }
-  }, [transactions.length])
-
-  const chartData = useMemo(() => {
-    const data = []
-    for (let i = 5; i >= 0; i--) {
-      let m = month - i
-      let y = year
-      if (m <= 0) { m += 12; y -= 1 }
-      const stats = getStats(m, y)
-      data.push({
-        month: MONTHS[m - 1],
-        necessary: Math.round(stats.necessary),
-        unnecessary: Math.round(stats.unnecessary),
-      })
-    }
-    return data
-  }, [month, year, transactions, getStats])
-
-  const fetchAITips = async () => {
+  const fetchAITips = useCallback(async () => {
     setAiLoading(true)
     try {
+      const today = new Date()
+      const cutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30)
       const last30 = transactions.filter(t => {
-        const d = new Date(t.date)
-        const cutoff = new Date()
-        cutoff.setDate(cutoff.getDate() - 30)
-        return d >= cutoff
+        const d = parseLocalDate(t.date)
+        return d && d >= cutoff
       })
 
       // Summarise by category
@@ -103,21 +88,48 @@ export default function Insights() {
       })
 
       const tips = await getAISuggestions(summary)
-      setAiTips(tips)
+      if (mountedRef.current) {
+        setAiTips(Array.isArray(tips) ? tips : [])
+      }
     } catch (err) {
-      if (err.message === 'QUOTA_EXCEEDED') {
-        toast.error('Gemini API Limit Exceeded. Please check your API key.')
-      } else {
-        toast.error('AI insights unavailable')
+      if (mountedRef.current) {
+        if (err.message === 'QUOTA_EXCEEDED') {
+          toast.error('Gemini API Limit Exceeded. Please check your API key.')
+        } else {
+          toast.error('AI insights unavailable')
+        }
       }
     } finally {
-      setAiLoading(false)
+      if (mountedRef.current) setAiLoading(false)
     }
-  }
+  }, [transactions])
+
+  useEffect(() => {
+    if (transactions.length > 0 && !hasAutoFetchedRef.current) {
+      hasAutoFetchedRef.current = true
+      fetchAITips()
+    }
+  }, [transactions.length, fetchAITips])
+
+  const chartData = useMemo(() => {
+    const data = []
+    for (let i = 5; i >= 0; i--) {
+      let m = month - i
+      let y = year
+      if (m <= 0) { m += 12; y -= 1 }
+      const s = getStats(m, y)
+      data.push({
+        month: MONTHS[m - 1],
+        necessary: Math.round(s.necessary),
+        unnecessary: Math.round(s.unnecessary),
+      })
+    }
+    return data
+  }, [month, year, transactions, getStats])
 
   // Top unnecessary categories this month
   const monthTxs = useMemo(() => getMonthTransactions(month, year), [month, year, transactions, getMonthTransactions])
-  
+
   const top3Unnecessary = useMemo(() => {
     const unnecessaryByCategory = {}
     monthTxs.filter(t => t.type === 'unnecessary').forEach(t => {
@@ -133,10 +145,18 @@ export default function Insights() {
       .slice(0, 3)
   }, [monthTxs])
 
-  // Subscriptions
+  // Deduplicate recurring subscriptions by distinct label (note/merchant/id), NOT category name
+  // (otherwise Netflix + Spotify + iCloud all collapse into a single "Subscriptions" row!)
   const uniqueRecurring = useMemo(() => {
     const recurringTxs = transactions.filter(t => t.is_recurring)
-    return Array.from(new Map(recurringTxs.map(t => [t.categories?.name, t])).values())
+    const byKey = new Map()
+    for (const t of recurringTxs) {
+      const key = (t.note || t.merchant_name || t.categories?.name || t.id).trim().toLowerCase()
+      if (!byKey.has(key)) {
+        byKey.set(key, t)
+      }
+    }
+    return Array.from(byKey.values())
   }, [transactions])
 
   const stats = useMemo(() => getStats(month, year), [month, year, transactions, getStats])
@@ -241,8 +261,14 @@ export default function Insights() {
         </div>
 
         {aiLoading ? (
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3 mb-4">
             {[1,2,3].map(i => <div key={i} className="neu-card h-24 animate-pulse" />)}
+          </div>
+        ) : aiTips.length === 0 ? (
+          <div className="neu-card p-6 text-center mb-4">
+            <div className="text-sm" style={{ color: 'var(--sub)' }}>
+              Add some transactions to unlock personalized AI spending insights.
+            </div>
           </div>
         ) : (
           <div className="flex flex-col gap-3 mb-4">
@@ -254,13 +280,18 @@ export default function Insights() {
         {uniqueRecurring.length > 0 && (
           <div className="neu-card p-4 mb-4">
             <div className="text-sm font-bold mb-3 flex items-center gap-2" style={{ color: 'var(--text)' }}>
-              📱 Subscription Audit
+              📱 Subscription Audit ({uniqueRecurring.length})
             </div>
             {uniqueRecurring.map(tx => (
               <div key={tx.id} className="flex items-center gap-3 py-2 border-b last:border-b-0" style={{ borderColor: 'var(--border)' }}>
                 <div className="icon-box text-lg">{tx.categories?.icon || '📦'}</div>
-                <div className="flex-1 text-sm" style={{ color: 'var(--text)' }}>
-                  {tx.note || tx.categories?.name}
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm truncate" style={{ color: 'var(--text)' }}>
+                    {tx.note || tx.merchant_name || tx.categories?.name}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--sub)' }}>
+                    {tx.categories?.name} • {tx.payment_method?.toUpperCase()}
+                  </div>
                 </div>
                 <div className="text-sm font-bold" style={{ color: '#EF4444' }}>
                   ₹{Number(tx.amount).toLocaleString('en-IN')}

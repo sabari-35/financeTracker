@@ -1,6 +1,26 @@
-/* Gemini API proxy — called from client side via a simple fetch wrapper. */
+/* Gemini API proxy — called from client side via a simple fetch wrapper.
+   NOTE: For production hardening, proxy this through a Supabase Edge Function
+   so the Gemini API key stays strictly server-side. */
+
+function sanitizeTips(raw) {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(item => item && typeof item === 'object')
+    .slice(0, 5)
+    .map(item => ({
+      category: String(item.category || 'General').slice(0, 50),
+      overspend_amount: Math.max(0, Number(item.overspend_amount) || 0),
+      suggestion: String(item.suggestion || '').slice(0, 400),
+      estimated_saving: Math.max(0, Number(item.estimated_saving) || 0),
+    }))
+    .filter(item => item.suggestion.length > 0)
+}
 
 export async function getAISuggestions(transactionSummary) {
+  if (!transactionSummary || Object.keys(transactionSummary).length === 0) {
+    return []
+  }
+
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY
   if (!apiKey || apiKey === 'your_gemini_api_key_here') {
     return getMockSuggestions()
@@ -24,19 +44,22 @@ Respond ONLY with valid JSON in this exact format:
 ]`
 
   try {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: "application/json",
-        }
-      })
-    })
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+          },
+        }),
+      }
+    )
 
     if (!response.ok) {
       if (response.status === 429) {
@@ -44,12 +67,14 @@ Respond ONLY with valid JSON in this exact format:
       }
       throw new Error(`Gemini API error: ${response.status}`)
     }
-    
+
     const data = await response.json()
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '[]'
-    return JSON.parse(text)
+    const parsed = JSON.parse(text)
+    const clean = sanitizeTips(parsed)
+    return clean.length > 0 ? clean : getMockSuggestions()
   } catch (err) {
-    if (err.message === 'QUOTA_EXCEEDED') throw err;
+    if (err.message === 'QUOTA_EXCEEDED') throw err
     console.error('Gemini API failed, using mock:', err)
     return getMockSuggestions()
   }

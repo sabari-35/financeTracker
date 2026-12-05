@@ -3,6 +3,7 @@ import { Pencil, Trash2, PlusCircle, Banknote, Smartphone, CreditCard } from 'lu
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
+import { isInMonthYear, getSpentByMethod, formatLocalDate } from '../lib/dateUtils'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import QuickAddModal from '../components/QuickAdd/QuickAddModal'
@@ -80,7 +81,7 @@ function WalletCard({ wallet, balance, spent, onEdit }) {
         </div>
         <div className="text-[9px] font-bold whitespace-nowrap"
           style={{ color: remaining >= 0 ? '#22C55E' : '#EF4444' }}>
-          ₹{Math.abs(remaining).toLocaleString('en-IN')} left
+          {remaining < 0 ? '-' : ''}₹{Math.abs(remaining).toLocaleString('en-IN')} left
         </div>
       </div>
 
@@ -139,7 +140,8 @@ export default function Budget() {
   const user = useAuthStore(state => state.user)
   const profile = useAuthStore(state => state.profile)
   const updateProfile = useAuthStore(state => state.updateProfile)
-  
+  const setProfile = useAuthStore(state => state.setProfile)
+
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const categories = useFinanceStore(state => state.categories)
   const budgets = useFinanceStore(state => state.budgets)
@@ -149,6 +151,7 @@ export default function Budget() {
   const addSavingsGoal = useFinanceStore(state => state.addSavingsGoal)
   const updateSavingsGoal = useFinanceStore(state => state.updateSavingsGoal)
   const deleteSavingsGoal = useFinanceStore(state => state.deleteSavingsGoal)
+  const transferSavingsGoal = useFinanceStore(state => state.transferSavingsGoal)
 
   const [showAdd, setShowAdd] = useState(false)
 
@@ -159,36 +162,29 @@ export default function Budget() {
   const [upiBalance,     setUpiBalance]     = useState(0)
   const [cardBalance,    setCardBalance]    = useState(0)
   const [showAddGoal,    setShowAddGoal]    = useState(false)
-  const [newGoal,        setNewGoal]        = useState({ name: '', target_amount: '' })
+  const [newGoal,        setNewGoal]        = useState({ name: '', target_amount: '', target_date: '' })
+  const [goalCreating,   setGoalCreating]   = useState(false)
   const [categoryLimits, setCategoryLimits] = useState({})
 
   /* Bottom sheet state — one shared sheet, configured per-field */
   const [sheet, setSheet] = useState(null)
-  // sheet = { title, label, current, hint, onConfirm } | null
 
   const openSheet = (config) => setSheet(config)
   const closeSheet = () => setSheet(null)
 
   const [actionSheet, setActionSheet] = useState(null)
-  // actionSheet = { goal, type: 'deposit' | 'withdraw' } | null
+  const [transferring, setTransferring] = useState(false)
 
   const now   = new Date()
   const month = now.getMonth() + 1
   const year  = now.getFullYear()
 
-  const monthTxs = useMemo(() => transactions.filter(t => {
-    const d = new Date(t.date)
-    return d.getMonth() + 1 === month && d.getFullYear() === year
-  }), [transactions, month, year])
+  const monthTxs = useMemo(
+    () => transactions.filter(t => isInMonthYear(t.date, month, year)),
+    [transactions, month, year]
+  )
 
-  const spentByMethod = useMemo(() => {
-    const spent = { cash: 0, upi: 0, card: 0 }
-    monthTxs.forEach(t => {
-      const m = t.payment_method || 'upi'
-      spent[m] = (spent[m] || 0) + Number(t.amount)
-    })
-    return spent
-  }, [monthTxs])
+  const spentByMethod = useMemo(() => getSpentByMethod(monthTxs), [monthTxs])
 
   const spentByCat = useMemo(() => {
     const spent = {}
@@ -201,89 +197,110 @@ export default function Budget() {
 
   const dbCats = categories.length ? categories : CATEGORIES
 
-  useEffect(() => { if (user?.id) fetchAll(user.id) }, [user?.id])
+  useEffect(() => { if (user?.id) fetchAll(user.id) }, [user?.id, fetchAll])
   useEffect(() => {
     if (!profile) return
-    setMonthlyBudget(profile.monthly_budget     || 0)
-    setAlertThreshold(profile.alert_threshold   || 80)
-    setCashBalance(profile.cash_balance  || 0)
-    setUpiBalance(profile.upi_balance    || 0)
-    setCardBalance(profile.card_balance   || 0)
+    setMonthlyBudget(Number(profile.monthly_budget  || 0))
+    setAlertThreshold(Number(profile.alert_threshold || 80))
+    setCashBalance(Number(profile.cash_balance      || 0))
+    setUpiBalance(Number(profile.upi_balance        || 0))
+    setCardBalance(Number(profile.card_balance      || 0))
   }, [profile])
   useEffect(() => {
     const limits = {}
     budgets.forEach(b => {
       if (b.categories?.name && b.month === month && b.year === year)
-        limits[b.categories.name] = b.limit_amount
+        limits[b.categories.name] = Number(b.limit_amount)
     })
     setCategoryLimits(limits)
-  }, [budgets])
+  }, [budgets, month, year])
 
   const saveProfile = async (patch) => {
-    try { await updateProfile(patch); toast.success('Saved ✓') }
-    catch (e) { toast.error(e.message) }
+    try {
+      await updateProfile(patch)
+      toast.success('Saved ✓')
+    } catch (e) {
+      toast.error(e.message || 'Failed to save')
+      // Revert local state to DB profile on error
+      if (profile) {
+        setMonthlyBudget(Number(profile.monthly_budget || 0))
+        setAlertThreshold(Number(profile.alert_threshold || 80))
+        setCashBalance(Number(profile.cash_balance || 0))
+        setUpiBalance(Number(profile.upi_balance || 0))
+        setCardBalance(Number(profile.card_balance || 0))
+      }
+    }
   }
+
   const saveCatLimit = async (catName, val) => {
-    // BUG-04 FIX: Use `categories` from store (which has real UUIDs from DB).
-    // Local CATEGORIES fallback has id:undefined and would always fail.
     const cat = categories.find(c => c.name === catName)
-    if (!cat?.id) { toast.error('Categories not loaded yet — please wait a moment'); return }
+    if (!cat?.id) {
+      toast.error('Categories not loaded yet — please wait a moment')
+      return
+    }
     try {
       await upsertBudget({ user_id: user.id, category_id: cat.id, limit_amount: val, month, year })
       setCategoryLimits(prev => ({ ...prev, [catName]: val }))
       toast.success(`${catName} limit saved ✓`)
-    } catch (e) { toast.error(e.message) }
+    } catch (e) {
+      toast.error(e.message)
+    }
   }
 
   const totalAvailable =
     (cashBalance + upiBalance + cardBalance) -
     (spentByMethod.cash + spentByMethod.upi + spentByMethod.card)
 
-  /* Savings Action Handler */
+  /* Atomic Server-Validated Savings Action Handler */
   const handleSavingsAction = async (goalId, amount, type, walletKey) => {
     const goal = savingsGoals.find(g => g.id === goalId)
-    if (!goal) return
+    if (!goal || transferring) return
 
-    // BUG-05 FIX: Supabase returns NUMERIC columns as strings — coerce to Number.
-    const currentGoalAmount = Number(goal.current_amount)
+    const currentGoalAmount = Number(goal.current_amount || 0)
+    const walletBalance     = Number(profile?.[walletKey] || 0)
+    const wKey              = walletKey.split('_')[0]
+    const spent             = spentByMethod[wKey] || 0
+    const available         = walletBalance - spent
 
+    setTransferring(true)
     try {
       if (type === 'deposit') {
-        const walletBalance = Number(profile[walletKey] || 0)
-        const wKey = walletKey.split('_')[0] // 'cash', 'upi', 'card'
-        const spent = spentByMethod[wKey] || 0
-        const available = walletBalance - spent
-
         if (amount > available) {
-          throw new Error(`Insufficient funds in ${wKey.toUpperCase()}. Available: ₹${available.toLocaleString('en-IN')}`)
+          throw new Error(`Insufficient funds in ${wKey.toUpperCase()}. Available: ₹${Math.max(0, available).toLocaleString('en-IN')}`)
         }
-
-        const newGoalAmt  = currentGoalAmount + amount
-        // BUG-06 FIX: Ensure wallet balance never goes negative.
-        const newWalletBal = walletBalance - amount
-        if (newWalletBal < 0) {
-          throw new Error(`Cannot deposit — wallet balance would go negative.`)
+        if (walletBalance - amount < 0) {
+          throw new Error('Cannot deposit — wallet balance would go negative.')
         }
-
-        await updateSavingsGoal(goalId, { current_amount: newGoalAmt })
-        await updateProfile({ [walletKey]: newWalletBal })
-        toast.success(`₹${amount.toLocaleString('en-IN')} deposited to ${goal.name}! 🎯`)
       } else {
-        // BUG-05 FIX: compare numbers, not string vs number.
         if (amount > currentGoalAmount) {
           throw new Error(`Cannot withdraw more than goal balance (₹${currentGoalAmount.toLocaleString('en-IN')})`)
         }
-
-        const newGoalAmt   = currentGoalAmount - amount
-        const newWalletBal = Number(profile[walletKey] || 0) + amount
-
-        await updateSavingsGoal(goalId, { current_amount: newGoalAmt })
-        await updateProfile({ [walletKey]: newWalletBal })
-        toast.success(`₹${amount.toLocaleString('en-IN')} withdrawn to ${walletKey.split('_')[0].toUpperCase()}! 💰`)
       }
+
+      // Single atomic Postgres RPC transaction (locks profile + goal rows)
+      const res = await transferSavingsGoal({
+        goalId,
+        amount,
+        direction: type,
+        wallet: walletKey,
+        month,
+        year,
+      })
+
+      if (res?.profile) {
+        setProfile(res.profile)
+      }
+
+      toast.success(
+        type === 'deposit'
+          ? `₹${amount.toLocaleString('en-IN')} deposited to ${goal.name}! 🎯`
+          : `₹${amount.toLocaleString('en-IN')} withdrawn to ${wKey.toUpperCase()}! 💰`
+      )
       setActionSheet(null)
     } catch (e) {
-      toast.error(e.message)
+      toast.error(e.message || 'Transfer failed')
+    } finally {
+      setTransferring(false)
     }
   }
 
@@ -320,8 +337,8 @@ export default function Budget() {
         {/* Total available */}
         <div className="neu-card p-3 mb-5 flex justify-between items-center">
           <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Total Available</span>
-          <span className="text-lg font-bold" style={{ color: '#F97316' }}>
-            ₹{totalAvailable.toLocaleString('en-IN')}
+          <span className="text-lg font-bold" style={{ color: totalAvailable >= 0 ? '#F97316' : '#EF4444' }}>
+            {totalAvailable < 0 ? '-' : ''}₹{Math.abs(totalAvailable).toLocaleString('en-IN')}
           </span>
         </div>
 
@@ -354,6 +371,7 @@ export default function Budget() {
               onChange={e => setAlertThreshold(Number(e.target.value))}
               onMouseUp={e => saveProfile({ alert_threshold: Number(e.target.value) })}
               onTouchEnd={e => saveProfile({ alert_threshold: Number(e.target.value) })}
+              onKeyUp={e => saveProfile({ alert_threshold: Number(e.target.value) })}
               className="w-full h-1.5 rounded-full appearance-none cursor-pointer"
               style={{ accentColor: '#F97316' }}
             />
@@ -362,9 +380,11 @@ export default function Budget() {
 
         {/* ── Savings Goals ─────────────────────────────── */}
         <div className="text-xs font-bold mb-2 px-1" style={{ color: 'var(--sub)' }}>SAVINGS GOALS</div>
-        
+
         {savingsGoals?.map(goal => {
-          const pct = goal.target_amount > 0 ? Math.min(100, (goal.current_amount / goal.target_amount) * 100) : 0
+          const pct = Number(goal.target_amount) > 0
+            ? Math.min(100, (Number(goal.current_amount) / Number(goal.target_amount)) * 100)
+            : 0
           return (
             <div key={goal.id} className="neu-card p-4 mb-4 relative">
               <div className="absolute top-3 right-3 flex gap-2">
@@ -372,11 +392,13 @@ export default function Budget() {
                   onClick={() => openSheet({
                     title: 'Edit Target Amount',
                     label: 'Target Amount (₹)',
-                    current: goal.target_amount,
+                    current: Number(goal.target_amount),
+                    min: 1,
                     hint: `Goal: ${goal.name}`,
                     onConfirm: async (v) => {
-                      try { await updateSavingsGoal(goal.id, { target_amount: v }); toast.success('Updated'); }
-                      catch (e) { toast.error(e.message); }
+                      if (!v || v <= 0) return toast.error('Target must be greater than zero')
+                      try { await updateSavingsGoal(goal.id, { target_amount: v }); toast.success('Updated') }
+                      catch (e) { toast.error(e.message) }
                     }
                   })}
                   className="w-7 h-7 rounded-lg flex items-center justify-center neu-btn" style={{ color: '#3B82F6' }}
@@ -386,8 +408,8 @@ export default function Budget() {
                 <button
                   onClick={async () => {
                     if (window.confirm(`Delete goal "${goal.name}"?`)) {
-                      try { await deleteSavingsGoal(goal.id); toast.success('Deleted'); }
-                      catch (e) { toast.error(e.message); }
+                      try { await deleteSavingsGoal(goal.id); toast.success('Deleted') }
+                      catch (e) { toast.error(e.message) }
                     }
                   }}
                   className="w-7 h-7 rounded-lg flex items-center justify-center neu-btn" style={{ color: '#EF4444' }}
@@ -400,13 +422,20 @@ export default function Budget() {
                 <div className="icon-box" style={{ fontSize: '1.2rem', background: '#FFF8DC' }}>🏆</div>
                 <div>
                   <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>{goal.name}</div>
-                  {goal.target_date && <div className="text-[10px]" style={{ color: 'var(--sub)' }}>By {new Date(goal.target_date).toLocaleDateString()}</div>}
+                  {goal.target_date && (
+                    <div className="text-[10px]" style={{ color: 'var(--sub)' }}>
+                      By {formatLocalDate(goal.target_date, { day: 'numeric', month: 'short', year: 'numeric' })}
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="flex justify-between items-end mb-2">
                 <div className="text-sm font-bold" style={{ color: '#F97316' }}>
-                  ₹{Number(goal.current_amount).toLocaleString('en-IN')} <span className="text-xs" style={{ color: 'var(--sub)' }}>/ ₹{Number(goal.target_amount).toLocaleString('en-IN')}</span>
+                  ₹{Number(goal.current_amount).toLocaleString('en-IN')}{' '}
+                  <span className="text-xs" style={{ color: 'var(--sub)' }}>
+                    / ₹{Number(goal.target_amount).toLocaleString('en-IN')}
+                  </span>
                 </div>
                 <div className="text-xs font-bold" style={{ color: '#22C55E' }}>{pct.toFixed(0)}%</div>
               </div>
@@ -442,35 +471,64 @@ export default function Budget() {
               className="w-full text-sm outline-none rounded-lg px-3 py-2 mb-3"
               style={{ background: 'var(--card)', color: 'var(--text)', border: '1.5px solid var(--shadow-dark)' }}
               placeholder="Goal Name (e.g. Car)"
+              maxLength={80}
               value={newGoal.name}
               onChange={e => setNewGoal({ ...newGoal, name: e.target.value })}
             />
             <input
               type="number"
+              min={1}
               className="w-full text-sm outline-none rounded-lg px-3 py-2 mb-3"
               style={{ background: 'var(--card)', color: 'var(--text)', border: '1.5px solid var(--shadow-dark)' }}
               placeholder="Target Amount (₹)"
-              value={newGoal.target_amount || ''}
-              onChange={e => setNewGoal({ ...newGoal, target_amount: Number(e.target.value) })}
+              value={newGoal.target_amount}
+              onChange={e => setNewGoal({ ...newGoal, target_amount: e.target.value })}
             />
             <input
               type="date"
               className="w-full text-sm outline-none rounded-lg px-3 py-2 mb-4"
               style={{ background: 'var(--card)', color: 'var(--sub)', border: '1.5px solid var(--shadow-dark)' }}
-              value={newGoal.target_date || ''}
+              value={newGoal.target_date}
               onChange={e => setNewGoal({ ...newGoal, target_date: e.target.value })}
             />
             <div className="flex gap-3">
-              <button className="flex-1 py-2.5 text-sm font-bold text-gray-500 bg-gray-100 rounded-xl" onClick={() => setShowAddGoal(false)}>Cancel</button>
-              <button className="flex-1 py-2.5 text-sm font-bold btn-primary rounded-xl" onClick={async () => {
-                if (!newGoal.name || !newGoal.target_amount) return toast.error('Name and Amount required');
-                try {
-                  await addSavingsGoal({ user_id: user.id, ...newGoal });
-                  setNewGoal({ name: '', target_amount: '' });
-                  setShowAddGoal(false);
-                  toast.success('Goal created');
-                } catch(e) { toast.error(e.message) }
-              }}>Save Goal</button>
+              <button
+                className="flex-1 py-2.5 text-sm font-bold text-gray-500 bg-gray-100 rounded-xl"
+                onClick={() => {
+                  setShowAddGoal(false)
+                  setNewGoal({ name: '', target_amount: '', target_date: '' })
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                disabled={goalCreating}
+                className="flex-1 py-2.5 text-sm font-bold btn-primary rounded-xl"
+                onClick={async () => {
+                  const trimmedName = newGoal.name.trim()
+                  const targetAmt = Number(newGoal.target_amount)
+                  if (!trimmedName) return toast.error('Goal name is required')
+                  if (!Number.isFinite(targetAmt) || targetAmt <= 0) return toast.error('Target amount must be greater than zero')
+                  setGoalCreating(true)
+                  try {
+                    await addSavingsGoal({
+                      user_id: user.id,
+                      name: trimmedName,
+                      target_amount: targetAmt,
+                      target_date: newGoal.target_date || null,
+                    })
+                    setNewGoal({ name: '', target_amount: '', target_date: '' })
+                    setShowAddGoal(false)
+                    toast.success('Goal created ✓')
+                  } catch (e) {
+                    toast.error(e.message)
+                  } finally {
+                    setGoalCreating(false)
+                  }
+                }}
+              >
+                {goalCreating ? 'Saving...' : 'Save Goal'}
+              </button>
             </div>
           </div>
         ) : (
@@ -482,8 +540,6 @@ export default function Budget() {
         {/* ── Category Limits 2-col grid ────────────────── */}
         <div className="text-xs font-bold mb-2 px-1" style={{ color: 'var(--sub)' }}>CATEGORY LIMITS</div>
         <div className="grid grid-cols-2 gap-3 mb-8">
-          {/* BUG-09 FIX: Use dbCats (from store, with real UUIDs) not the local
-              hardcoded CATEGORIES array, so budget upserts use correct category IDs. */}
           {dbCats.map(cat => (
             <CategoryCard
               key={cat.name}
@@ -494,6 +550,7 @@ export default function Budget() {
                 title:   `Edit ${cat.name} Limit`,
                 label:   `${cat.name} Monthly Limit (₹)`,
                 current: categoryLimits[cat.name] || 0,
+                min: 0,
                 hint:    `Spent so far: ₹${(spentByCat[cat.name] || 0).toLocaleString('en-IN')}`,
                 onConfirm: v => saveCatLimit(cat.name, v),
               })}
@@ -514,12 +571,14 @@ export default function Budget() {
         label={sheet?.label   || ''}
         current={sheet?.current ?? 0}
         hint={sheet?.hint}
+        min={sheet?.min ?? 0}
       />
 
       {/* ── Savings Action Sheet ─────────────────────── */}
       <SavingsGoalSheet
         action={actionSheet}
-        onClose={() => setActionSheet(null)}
+        loading={transferring}
+        onClose={() => !transferring && setActionSheet(null)}
         onAction={handleSavingsAction}
         profile={profile}
         spentByMethod={spentByMethod}
@@ -532,41 +591,61 @@ export default function Budget() {
 }
 
 /* ── Specialized Savings Goal Sheet ─────────────────────────── */
-function SavingsGoalSheet({ action, onClose, onAction, profile, spentByMethod, totalAvailable, monthlyBudget, totalSpent }) {
+function SavingsGoalSheet({
+  action,
+  loading,
+  onClose,
+  onAction,
+  profile,
+  spentByMethod,
+  totalAvailable,
+  monthlyBudget,
+  totalSpent,
+}) {
   const [amount, setAmount] = useState('')
   const [wallet, setWallet] = useState('upi_balance')
+
+  // Reset input whenever sheet opens for a new goal/action
+  useEffect(() => {
+    if (action) {
+      setAmount('')
+      setWallet('upi_balance')
+    }
+  }, [action])
 
   if (!action) return null
   const { goal, type } = action
 
-  // Actual Savings = Total Cash - (Planned Budget - Already Spent)
-  // This is the "extra" money from previous months.
+  // Actual Savings = Total Available - (Planned Budget - Already Spent)
   const budgetLeft = Math.max(0, monthlyBudget - totalSpent)
   const actualSavings = Math.max(0, totalAvailable - budgetLeft)
 
   const handleSubmit = () => {
+    if (loading) return
     const num = Number(amount)
-    if (!num || num <= 0) return toast.error('Enter a valid amount')
+    if (!Number.isFinite(num) || num <= 0) return toast.error('Enter a valid amount')
 
     if (type === 'deposit' && num > actualSavings) {
-      return toast.error(`You can only deposit from your Actual Savings (₹${actualSavings.toLocaleString()}). The rest is reserved for this month's budget!`)
+      return toast.error(
+        `You can only deposit from your Actual Savings (₹${actualSavings.toLocaleString('en-IN')}). The rest is reserved for this month's budget!`
+      )
     }
 
-    onAction(goal.id, num, type, wallet)
+    onAction(goal.id, Math.round(num * 100) / 100, type, wallet)
   }
 
   return (
     <>
       <div className="fixed inset-0 z-40 bg-black/40" onClick={onClose} />
-      <div className="fixed bottom-0 left-0 right-0 z-50 mx-auto max-w-[430px] rounded-t-3xl slide-up p-6 bg-white" style={{ background: 'var(--bg)' }}>
+      <div className="fixed bottom-0 left-0 right-0 z-50 mx-auto max-w-[430px] rounded-t-3xl slide-up p-6" style={{ background: 'var(--bg)' }}>
         <div className="w-10 h-1 bg-gray-300 rounded-full mx-auto mb-6 opacity-30" />
-        
+
         <div className="text-lg font-bold mb-1" style={{ color: 'var(--text)' }}>
           {type === 'deposit' ? 'Deposit Savings' : 'Withdraw from Goal'}
         </div>
         <div className="text-sm mb-6" style={{ color: 'var(--sub)' }}>
-          {type === 'deposit' 
-            ? `Move "Carry-over" money into "${goal.name}"` 
+          {type === 'deposit'
+            ? `Move "Carry-over" money into "${goal.name}"`
             : `Move money from "${goal.name}" to wallet`}
         </div>
 
@@ -585,6 +664,8 @@ function SavingsGoalSheet({ action, onClose, onAction, profile, spentByMethod, t
         <div className="text-xs font-bold mb-2 uppercase tracking-wider" style={{ color: 'var(--sub)' }}>Amount (₹)</div>
         <input
           type="number"
+          min={1}
+          step="any"
           autoFocus
           className="neu-input text-2xl font-bold mb-6"
           placeholder="0"
@@ -597,14 +678,15 @@ function SavingsGoalSheet({ action, onClose, onAction, profile, spentByMethod, t
         </div>
         <div className="grid grid-cols-3 gap-3 mb-8">
           {WALLETS.map(w => {
-            const balance = profile[w.key] || 0
+            const balance = Number(profile?.[w.key] || 0)
             const spent   = spentByMethod[w.payKey] || 0
             const left    = balance - spent
             const active  = wallet === w.key
-            
+
             return (
               <button
                 key={w.key}
+                type="button"
                 onClick={() => setWallet(w.key)}
                 className="flex flex-col items-center p-3 rounded-2xl transition-all duration-200"
                 style={{
@@ -615,18 +697,26 @@ function SavingsGoalSheet({ action, onClose, onAction, profile, spentByMethod, t
               >
                 <div style={{ opacity: active ? 1 : 0.7 }}>{w.icon}</div>
                 <div className="text-[10px] font-bold mt-1 uppercase">{w.label}</div>
-                <div className="text-[9px] mt-0.5 opacity-80">₹{Math.max(0, left).toLocaleString()}</div>
+                <div className="text-[9px] mt-0.5 opacity-80">₹{Math.max(0, left).toLocaleString('en-IN')}</div>
               </button>
             )
           })}
         </div>
 
         <button
+          disabled={loading}
           onClick={handleSubmit}
           className="btn-primary w-full py-4 rounded-2xl text-base font-bold shadow-lg"
-          style={{ background: type === 'deposit' ? '#F97316' : '#3B82F6' }}
+          style={{
+            background: type === 'deposit' ? '#F97316' : '#3B82F6',
+            opacity: loading ? 0.6 : 1,
+          }}
         >
-          {type === 'deposit' ? '🎯 Confirm Deposit' : '💰 Confirm Withdrawal'}
+          {loading
+            ? '⏳ Processing...'
+            : type === 'deposit'
+              ? '🎯 Confirm Deposit'
+              : '💰 Confirm Withdrawal'}
         </button>
       </div>
     </>
