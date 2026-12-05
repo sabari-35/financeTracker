@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { supabase } from '../lib/supabase'
-import { useFinanceStore } from './financeStore'
+import { useFinanceStore, registerProfileSync } from './financeStore'
 
 const ALLOWED_PROFILE_FIELDS = [
   'name',
@@ -205,3 +205,7 @@ export const useAuthStore = create((set, get) => ({
     await clearSensitiveCaches()
   },
 }))
+
+registerProfileSync((profile) => {
+  if (profile) useAuthStore.setState({ profile })
+})

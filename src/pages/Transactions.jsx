@@ -1,14 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
-import { Search, Trash2, Edit3, X, Check, Calendar, Clock, CalendarDays, CalendarRange, Settings2, ChevronDown, Repeat } from 'lucide-react'
+import { Search, Trash2, Edit3, X, Check, Calendar, Clock, CalendarDays, CalendarRange, Settings2, ChevronDown, Repeat, Download, Users, CheckCircle2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
-import { parseLocalDate, formatLocalDate } from '../lib/dateUtils'
+import { parseLocalDate, formatLocalDate, buildTransactionsCsv, toLocalDateString } from '../lib/dateUtils'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import QuickAddModal from '../components/QuickAdd/QuickAddModal'
 
-const FILTERS = ['All', 'Necessary', 'Unnecessary', 'Food', 'Transport', 'Shopping', 'Rent', 'Health', 'Entertainment', 'Subscriptions', 'Other']
+const BASE_FILTERS = ['All', 'Expense', 'Income', 'Transfer', 'Shared', 'Necessary', 'Unnecessary']
 
 const DATE_FILTERS = [
   { id: 'All Time', label: 'All Time', icon: Calendar },
@@ -19,32 +19,47 @@ const DATE_FILTERS = [
 ]
 
 function EditTransactionModal({ tx, categories, onClose, onSave }) {
+  const isExpense = !tx.entry_kind || tx.entry_kind === 'expense'
   const [amount, setAmount] = useState(String(tx.amount))
   const [categoryId, setCategoryId] = useState(tx.category_id || '')
   const [type, setType] = useState(tx.type || 'necessary')
   const [paymentMethod, setPaymentMethod] = useState(tx.payment_method || 'upi')
   const [date, setDate] = useState(tx.date || '')
+  const [merchantName, setMerchantName] = useState(tx.merchant_name || '')
   const [note, setNote] = useState(tx.note || '')
   const [isRecurring, setIsRecurring] = useState(Boolean(tx.is_recurring))
+  const [isShared, setIsShared] = useState(Boolean(tx.is_shared))
+  const [splitWith, setSplitWith] = useState(tx.split_with || '')
+  const [reimbursableAmt, setReimbursableAmt] = useState(String(tx.reimbursable_amount || ''))
   const [saving, setSaving] = useState(false)
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     const num = Number(amount)
     if (!Number.isFinite(num) || num <= 0) return toast.error('Amount must be greater than zero')
-    if (!categoryId) return toast.error('Please choose a category')
+    if (isExpense && !categoryId) return toast.error('Please choose a category')
     if (!date) return toast.error('Please choose a date')
+    if (isExpense && isShared) {
+      const share = Number(reimbursableAmt)
+      if (!Number.isFinite(share) || share <= 0 || share > num) {
+        return toast.error('Reimbursable share must be between ₹1 and total amount')
+      }
+    }
 
     setSaving(true)
     try {
       await onSave(tx.id, {
         amount: num,
-        category_id: categoryId,
+        category_id: categoryId || tx.category_id,
         type,
         payment_method: paymentMethod,
         date,
+        merchant_name: merchantName,
         note,
-        is_recurring: isRecurring,
+        is_recurring: isExpense ? isRecurring : false,
+        is_shared: isExpense ? isShared : false,
+        split_with: isExpense && isShared ? splitWith : null,
+        reimbursable_amount: isExpense && isShared ? Number(reimbursableAmt) : 0,
       })
       toast.success('Transaction updated ✓')
       onClose()
@@ -66,7 +81,7 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
           <div className="w-10 h-1 rounded-full" style={{ background: 'var(--sub)', opacity: 0.35 }} />
         </div>
         <div className="flex items-center justify-between mb-4">
-          <span className="text-base font-bold" style={{ color: 'var(--text)' }}>Edit Transaction</span>
+          <span className="text-base font-bold" style={{ color: 'var(--text)' }}>Edit Entry</span>
           <button onClick={onClose} className="w-9 h-9 flex items-center justify-center rounded-xl neu-btn" style={{ color: 'var(--sub)' }}>
             <X size={17} />
           </button>
@@ -85,29 +100,33 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
             />
           </div>
 
-          <div>
-            <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Category</label>
-            <select
-              className="neu-input text-sm font-semibold"
-              value={categoryId}
-              onChange={e => setCategoryId(e.target.value)}
-            >
-              {categories.filter(c => c.id).map(c => (
-                <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
+          {isExpense && (
             <div>
-              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Type</label>
-              <select className="neu-input text-sm font-semibold" value={type} onChange={e => setType(e.target.value)}>
-                <option value="necessary">Necessary</option>
-                <option value="unnecessary">Unnecessary</option>
+              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Category</label>
+              <select
+                className="neu-input text-sm font-semibold"
+                value={categoryId}
+                onChange={e => setCategoryId(e.target.value)}
+              >
+                {categories.filter(c => c.id).map(c => (
+                  <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                ))}
               </select>
             </div>
-            <div>
-              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Payment</label>
+          )}
+
+          <div className="grid grid-cols-2 gap-3">
+            {isExpense && (
+              <div>
+                <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Type</label>
+                <select className="neu-input text-sm font-semibold" value={type} onChange={e => setType(e.target.value)}>
+                  <option value="necessary">Necessary</option>
+                  <option value="unnecessary">Unnecessary</option>
+                </select>
+              </div>
+            )}
+            <div className={isExpense ? '' : 'col-span-2'}>
+              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Wallet</label>
               <select className="neu-input text-sm font-semibold" value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)}>
                 <option value="upi">UPI</option>
                 <option value="cash">Cash</option>
@@ -116,9 +135,22 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
             </div>
           </div>
 
-          <div>
-            <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Date</label>
-            <input type="date" className="neu-input text-sm" value={date} onChange={e => setDate(e.target.value)} />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Date</label>
+              <input type="date" className="neu-input text-sm" value={date} onChange={e => setDate(e.target.value)} />
+            </div>
+            <div>
+              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Merchant</label>
+              <input
+                type="text"
+                maxLength={120}
+                className="neu-input text-sm"
+                placeholder="Optional..."
+                value={merchantName}
+                onChange={e => setMerchantName(e.target.value)}
+              />
+            </div>
           </div>
 
           <div>
@@ -133,19 +165,58 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
             />
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIsRecurring(r => !r)}
-            className="w-full px-4 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold"
-            style={{
-              background: isRecurring ? '#FFF0E6' : 'var(--card)',
-              color: isRecurring ? '#F97316' : 'var(--sub)',
-              boxShadow: 'inset 2px 2px 5px var(--shadow-dark), inset -2px -2px 5px var(--shadow-light)',
-            }}
-          >
-            <span className="flex items-center gap-2"><Repeat size={14} /> Recurring expense</span>
-            <span>{isRecurring ? 'ON ✓' : 'OFF'}</span>
-          </button>
+          {isExpense && (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsRecurring(r => !r)}
+                  className="px-3 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold"
+                  style={{
+                    background: isRecurring ? '#FFF0E6' : 'var(--card)',
+                    color: isRecurring ? '#F97316' : 'var(--sub)',
+                    boxShadow: 'inset 2px 2px 5px var(--shadow-dark), inset -2px -2px 5px var(--shadow-light)',
+                  }}
+                >
+                  <span className="flex items-center gap-1.5"><Repeat size={13} /> Recurring</span>
+                  <span>{isRecurring ? 'ON' : 'OFF'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsShared(s => !s)}
+                  className="px-3 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold"
+                  style={{
+                    background: isShared ? '#EFF6FF' : 'var(--card)',
+                    color: isShared ? '#2563EB' : 'var(--sub)',
+                    boxShadow: 'inset 2px 2px 5px var(--shadow-dark), inset -2px -2px 5px var(--shadow-light)',
+                  }}
+                >
+                  <span className="flex items-center gap-1.5"><Users size={13} /> Split</span>
+                  <span>{isShared ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
+
+              {isShared && (
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    className="neu-input text-xs py-2"
+                    placeholder="Split with..."
+                    value={splitWith}
+                    onChange={e => setSplitWith(e.target.value)}
+                  />
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="any"
+                    className="neu-input text-xs py-2"
+                    placeholder="Owed (₹)"
+                    value={reimbursableAmt}
+                    onChange={e => setReimbursableAmt(e.target.value)}
+                  />
+                </div>
+              )}
+            </>
+          )}
 
           <div className="flex gap-3 mt-2 pb-2">
             <button type="button" onClick={onClose} className="flex-1 py-3.5 rounded-2xl font-semibold text-sm neu-btn" style={{ color: '#F97316' }}>
@@ -168,6 +239,7 @@ export default function Transactions() {
   const categories = useFinanceStore(state => state.categories)
   const deleteTransaction = useFinanceStore(state => state.deleteTransaction)
   const updateTransaction = useFinanceStore(state => state.updateTransaction)
+  const settleReimbursement = useFinanceStore(state => state.settleReimbursement)
 
   const [showAdd, setShowAdd] = useState(false)
   const [search, setSearch] = useState('')
@@ -177,6 +249,9 @@ export default function Transactions() {
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
   const [editingTx, setEditingTx] = useState(null)
+  const [settleTx, setSettleTx] = useState(null)
+  const [settleWallet, setSettleWallet] = useState('upi')
+  const [settling, setSettling] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [deleting, setDeleting] = useState(false)
   const [longPressed, setLongPressed] = useState(null)
@@ -190,13 +265,15 @@ export default function Transactions() {
     }
   }
 
-  useEffect(() => {
-    return () => clearPressTimer()
-  }, [])
+  useEffect(() => () => clearPressTimer(), [])
+  useEffect(() => { if (user?.id) fetchAll(user.id) }, [user?.id, fetchAll])
 
-  useEffect(() => {
-    if (user?.id) fetchAll(user.id)
-  }, [user?.id, fetchAll])
+  const filterChips = useMemo(() => {
+    const catNames = categories.length
+      ? categories.map(c => c.name)
+      : ['Food', 'Transport', 'Shopping', 'Rent', 'Health', 'Entertainment', 'Subscriptions', 'Other']
+    return [...BASE_FILTERS, ...new Set(catNames)]
+  }, [categories])
 
   const filtered = useMemo(() => {
     const now = new Date()
@@ -209,21 +286,32 @@ export default function Transactions() {
 
     return transactions
       .filter(t => {
+        const kind = t.entry_kind || 'expense'
         const matchSearch =
           !q ||
           (t.categories?.name || '').toLowerCase().includes(q) ||
           (t.note || '').toLowerCase().includes(q) ||
           (t.merchant_name || '').toLowerCase().includes(q) ||
+          (t.income_source || '').toLowerCase().includes(q) ||
+          (t.split_with || '').toLowerCase().includes(q) ||
           (t.payment_method || '').toLowerCase().includes(q)
 
         const matchFilter =
           filter === 'All'
             ? true
-            : filter === 'Necessary'
-              ? t.type === 'necessary'
-              : filter === 'Unnecessary'
-                ? t.type === 'unnecessary'
-                : (t.categories?.name || 'Other') === filter
+            : filter === 'Expense'
+              ? kind === 'expense'
+              : filter === 'Income'
+                ? kind === 'income'
+                : filter === 'Transfer'
+                  ? kind === 'transfer'
+                  : filter === 'Shared'
+                    ? Boolean(t.is_shared)
+                    : filter === 'Necessary'
+                      ? kind === 'expense' && t.type === 'necessary'
+                      : filter === 'Unnecessary'
+                        ? kind === 'expense' && t.type === 'unnecessary'
+                        : kind === 'expense' && (t.categories?.name || 'Other') === filter
 
         let matchDate = true
         const txDate = parseLocalDate(t.date)
@@ -236,13 +324,9 @@ export default function Transactions() {
         } else if (dateFilter === 'Last 30 Days') {
           matchDate = txDate >= thirtyDaysAgo && txDate <= today
         } else if (dateFilter === 'Custom') {
-          if (startCustom && endCustom) {
-            matchDate = txDate >= startCustom && txDate <= endCustom
-          } else if (startCustom) {
-            matchDate = txDate >= startCustom
-          } else if (endCustom) {
-            matchDate = txDate <= endCustom
-          }
+          if (startCustom && endCustom) matchDate = txDate >= startCustom && txDate <= endCustom
+          else if (startCustom) matchDate = txDate >= startCustom
+          else if (endCustom) matchDate = txDate <= endCustom
         }
 
         return matchSearch && matchFilter && matchDate
@@ -268,7 +352,7 @@ export default function Transactions() {
     setDeleting(true)
     try {
       await deleteTransaction(id)
-      toast.success('Transaction deleted')
+      toast.success('Entry deleted & wallet updated')
       setLongPressed(null)
       setDeleteConfirm(null)
     } catch (err) {
@@ -278,18 +362,59 @@ export default function Transactions() {
     }
   }
 
+  const handleExportCSV = () => {
+    if (!filtered.length) {
+      toast.error('No transactions to export')
+      return
+    }
+    const csv = buildTransactionsCsv(filtered)
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `FinanceTracker_${toLocalDateString(new Date())}.csv`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    toast.success(`Exported ${filtered.length} entries to CSV 📊`)
+  }
+
+  const handleSettleSplit = async () => {
+    if (!settleTx || settling) return
+    setSettling(true)
+    try {
+      await settleReimbursement(settleTx.id, settleWallet)
+      toast.success(`Settled ₹${Number(settleTx.reimbursable_amount).toLocaleString('en-IN')} into ${settleWallet.toUpperCase()}! 💰`)
+      setSettleTx(null)
+    } catch (err) {
+      toast.error(err.message || 'Could not settle split')
+    } finally {
+      setSettling(false)
+    }
+  }
+
   return (
     <div className="page">
       <div className="page-content">
         <Header />
-        <div className="section-title mb-4">Transactions</div>
+        <div className="flex items-center justify-between mb-4">
+          <div className="section-title mb-0">Transactions</div>
+          <button
+            onClick={handleExportCSV}
+            className="neu-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5"
+            style={{ color: '#F97316' }}
+          >
+            <Download size={14} /> Export CSV
+          </button>
+        </div>
 
         {/* Search */}
         <div className="relative mb-4">
           <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2" style={{ color: 'var(--sub)' }} />
           <input
             className="neu-input pl-10"
-            placeholder="Search category, note, or method..."
+            placeholder="Search category, merchant, split, note..."
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
@@ -338,29 +463,19 @@ export default function Transactions() {
             <div className="flex gap-3 mt-3 animate-slide-up">
               <div className="flex-1">
                 <label className="text-[10px] font-bold mb-1 block" style={{ color: 'var(--sub)' }}>Start Date</label>
-                <input
-                  type="date"
-                  className="neu-input w-full text-xs"
-                  value={customStart}
-                  onChange={e => setCustomStart(e.target.value)}
-                />
+                <input type="date" className="neu-input w-full text-xs" value={customStart} onChange={e => setCustomStart(e.target.value)} />
               </div>
               <div className="flex-1">
                 <label className="text-[10px] font-bold mb-1 block" style={{ color: 'var(--sub)' }}>End Date</label>
-                <input
-                  type="date"
-                  className="neu-input w-full text-xs"
-                  value={customEnd}
-                  onChange={e => setCustomEnd(e.target.value)}
-                />
+                <input type="date" className="neu-input w-full text-xs" value={customEnd} onChange={e => setCustomEnd(e.target.value)} />
               </div>
             </div>
           )}
         </div>
 
-        {/* Filter chips (uses complete FILTERS list including Other) */}
+        {/* Filter chips */}
         <div className="flex gap-2 overflow-x-auto pb-2 mb-4 -mx-1 px-1" style={{ scrollbarWidth: 'none' }}>
-          {FILTERS.map(f => (
+          {filterChips.map(f => (
             <button
               key={f}
               onClick={() => setFilter(f)}
@@ -371,16 +486,14 @@ export default function Transactions() {
           ))}
         </div>
 
-        {/* Count */}
         <div className="flex items-center justify-between text-xs mb-3" style={{ color: 'var(--sub)' }}>
           <span>
-            {filtered.length} transaction{filtered.length !== 1 ? 's' : ''}
+            {filtered.length} entr{filtered.length !== 1 ? 'ies' : 'y'}
             {filter !== 'All' || search || dateFilter !== 'All Time' ? ' (filtered)' : ''}
           </span>
-          <span className="opacity-70">Hold card to edit/delete</span>
+          <span className="opacity-70">Tap card for actions</span>
         </div>
 
-        {/* Transaction list */}
         {filtered.length === 0 ? (
           <div className="neu-card p-8 text-center">
             <div className="text-4xl mb-3">🔍</div>
@@ -389,76 +502,177 @@ export default function Transactions() {
           </div>
         ) : (
           <div className="flex flex-col gap-3 mb-4">
-            {filtered.map(tx => (
-              <div key={tx.id}>
-                {/* Main card */}
-                <div
-                  className="neu-card-sm p-3 cursor-pointer select-none transition-all duration-200"
-                  style={{ borderLeft: longPressed === tx.id ? '3px solid #F97316' : '3px solid transparent' }}
-                  onClick={() => longPressed === tx.id ? setLongPressed(null) : setLongPressed(tx.id)}
-                  onMouseDown={() => startLongPress(tx.id)}
-                  onMouseUp={clearPressTimer}
-                  onMouseLeave={clearPressTimer}
-                  onTouchStart={() => startLongPress(tx.id)}
-                  onTouchEnd={clearPressTimer}
-                  onTouchMove={clearPressTimer}
-                  onTouchCancel={clearPressTimer}
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="icon-box text-lg flex-shrink-0">{tx.categories?.icon || '📦'}</div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-semibold truncate flex items-center gap-1.5" style={{ color: 'var(--text)' }}>
-                        <span>{tx.categories?.name || 'Other'}</span>
-                        {tx.is_recurring && <Repeat size={12} style={{ color: '#F97316' }} />}
+            {filtered.map(tx => {
+              const kind = tx.entry_kind || 'expense'
+              return (
+                <div key={tx.id}>
+                  <div
+                    className="neu-card-sm p-3 cursor-pointer select-none transition-all duration-200"
+                    style={{ borderLeft: longPressed === tx.id ? '3px solid #F97316' : '3px solid transparent' }}
+                    onClick={() => longPressed === tx.id ? setLongPressed(null) : setLongPressed(tx.id)}
+                    onMouseDown={() => startLongPress(tx.id)}
+                    onMouseUp={clearPressTimer}
+                    onMouseLeave={clearPressTimer}
+                    onTouchStart={() => startLongPress(tx.id)}
+                    onTouchEnd={clearPressTimer}
+                    onTouchMove={clearPressTimer}
+                    onTouchCancel={clearPressTimer}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="icon-box text-lg flex-shrink-0">
+                        {kind === 'transfer' ? '🔁' : kind === 'income' ? '💰' : (tx.categories?.icon || '📦')}
                       </div>
-                      <div className="text-[11px] mt-0.5" style={{ color: 'var(--sub)' }}>
-                        {tx.payment_method?.toUpperCase()} •{' '}
-                        {formatLocalDate(tx.date, { day: 'numeric', month: 'short', year: '2-digit' })}
-                      </div>
-                      {tx.note && (
-                        <div className="text-xs mt-1 italic truncate" style={{ color: 'var(--sub)', opacity: 0.85 }}>
-                          {tx.note}
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-semibold truncate flex items-center gap-1.5" style={{ color: 'var(--text)' }}>
+                          <span>
+                            {kind === 'transfer'
+                              ? `${tx.payment_method?.toUpperCase()} → ${tx.to_payment_method?.toUpperCase()}`
+                              : kind === 'income'
+                                ? (tx.income_source || 'Income Credit')
+                                : (tx.categories?.name || 'Other')}
+                          </span>
+                          {tx.is_recurring && <Repeat size={12} style={{ color: '#F97316' }} />}
                         </div>
-                      )}
-                    </div>
-                    <div className="text-right flex-shrink-0">
-                      <div className="text-sm font-bold" style={{ color: tx.type === 'unnecessary' ? '#EF4444' : '#22C55E' }}>
-                        -₹{Number(tx.amount).toLocaleString('en-IN')}
+                        <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--sub)' }}>
+                          {tx.payment_method?.toUpperCase()}
+                          {tx.merchant_name ? ` • ${tx.merchant_name}` : ''} •{' '}
+                          {formatLocalDate(tx.date, { day: 'numeric', month: 'short', year: '2-digit' })}
+                        </div>
+                        {tx.note && (
+                          <div className="text-xs mt-1 italic truncate" style={{ color: 'var(--sub)', opacity: 0.85 }}>
+                            {tx.note}
+                          </div>
+                        )}
+                        {tx.is_shared && (
+                          <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full"
+                            style={{
+                              background: tx.reimbursed ? '#DCFCE7' : '#DBEAFE',
+                              color: tx.reimbursed ? '#16A34A' : '#1D4ED8',
+                            }}
+                          >
+                            <Users size={10} />
+                            {tx.reimbursed
+                              ? `Settled${tx.split_with ? ` (${tx.split_with})` : ''}`
+                              : `Owed ₹${Number(tx.reimbursable_amount).toLocaleString('en-IN')}${tx.split_with ? ` by ${tx.split_with}` : ''}`}
+                          </div>
+                        )}
                       </div>
-                      <span className={tx.type === 'unnecessary' ? 'badge-unnecessary' : 'badge-necessary'}>
-                        {tx.type === 'unnecessary' ? 'Unnecessary' : 'Necessary'}
-                      </span>
+                      <div className="text-right flex-shrink-0">
+                        <div
+                          className="text-sm font-bold"
+                          style={{
+                            color: kind === 'income'
+                              ? '#22C55E'
+                              : kind === 'transfer'
+                                ? '#3B82F6'
+                                : (tx.type === 'unnecessary' ? '#EF4444' : '#22C55E'),
+                          }}
+                        >
+                          {kind === 'income' ? '+' : kind === 'transfer' ? '' : '-'}₹{Number(tx.amount).toLocaleString('en-IN')}
+                        </div>
+                        {kind === 'expense' ? (
+                          <span className={tx.type === 'unnecessary' ? 'badge-unnecessary' : 'badge-necessary'}>
+                            {tx.type === 'unnecessary' ? 'Unnecessary' : 'Necessary'}
+                          </span>
+                        ) : (
+                          <span
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                            style={{
+                              background: kind === 'income' ? '#DCFCE7' : '#DBEAFE',
+                              color: kind === 'income' ? '#16A34A' : '#1D4ED8',
+                            }}
+                          >
+                            {kind === 'income' ? 'Income' : 'Transfer'}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                {/* Action buttons */}
-                {longPressed === tx.id && (
-                  <div className="flex gap-2 mt-2 px-1 animate-slide-up">
-                    <button
-                      onClick={() => {
-                        setLongPressed(null)
-                        setEditingTx(tx)
-                      }}
-                      className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-medium"
-                      style={{ background: '#DBEAFE', color: '#1D4ED8' }}
-                    >
-                      <Edit3 size={14} /> Edit
-                    </button>
-                    <button
-                      onClick={() => setDeleteConfirm(tx.id)}
-                      className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-medium"
-                      style={{ background: '#FEE2E2', color: '#DC2626' }}
-                    >
-                      <Trash2 size={14} /> Delete
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+                  {/* Action buttons */}
+                  {longPressed === tx.id && (
+                    <div className="flex gap-2 mt-2 px-1 animate-slide-up">
+                      {tx.is_shared && !tx.reimbursed && Number(tx.reimbursable_amount) > 0 && (
+                        <button
+                          onClick={() => {
+                            setLongPressed(null)
+                            setSettleWallet(tx.payment_method || 'upi')
+                            setSettleTx(tx)
+                          }}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold"
+                          style={{ background: '#DCFCE7', color: '#15803D' }}
+                        >
+                          <CheckCircle2 size={14} /> Settle Split
+                        </button>
+                      )}
+                      {kind !== 'transfer' && (
+                        <button
+                          onClick={() => {
+                            setLongPressed(null)
+                            setEditingTx(tx)
+                          }}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold"
+                          style={{ background: '#DBEAFE', color: '#1D4ED8' }}
+                        >
+                          <Edit3 size={14} /> Edit
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setDeleteConfirm(tx.id)}
+                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold"
+                        style={{ background: '#FEE2E2', color: '#DC2626' }}
+                      >
+                        <Trash2 size={14} /> Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
       </div>
+
+      {/* Settle Split Modal */}
+      {settleTx && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-5" style={{ background: 'rgba(0,0,0,0.5)' }}>
+          <div className="neu-card p-6 w-full max-w-sm animate-scale-in">
+            <div className="font-bold text-base mb-1" style={{ color: 'var(--text)' }}>Settle Shared Expense</div>
+            <div className="text-xs mb-4" style={{ color: 'var(--sub)' }}>
+              Credit ₹{Number(settleTx.reimbursable_amount).toLocaleString('en-IN')} reimbursement into:
+            </div>
+            <div className="grid grid-cols-3 gap-2 mb-5">
+              {['upi', 'cash', 'card'].map(w => (
+                <button
+                  key={w}
+                  onClick={() => setSettleWallet(w)}
+                  className="py-2.5 rounded-xl text-xs font-bold uppercase"
+                  style={{
+                    background: settleWallet === w ? '#22C55E' : 'var(--card)',
+                    color: settleWallet === w ? '#fff' : 'var(--text)',
+                    boxShadow: '3px 3px 6px var(--shadow-dark), -3px -3px 6px var(--shadow-light)',
+                  }}
+                >
+                  {w}
+                </button>
+              ))}
+            </div>
+            <div className="flex gap-3">
+              <button disabled={settling} className="neu-btn flex-1 py-3 text-sm font-medium" onClick={() => setSettleTx(null)}>
+                Cancel
+              </button>
+              <button
+                disabled={settling}
+                className="flex-1 py-3 text-sm font-semibold rounded-xl text-white"
+                style={{ background: '#22C55E', opacity: settling ? 0.6 : 1 }}
+                onClick={handleSettleSplit}
+              >
+                {settling ? 'Settling...' : 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Delete confirmation */}
       {deleteConfirm && (
@@ -466,8 +680,8 @@ export default function Transactions() {
           <div className="neu-card p-6 w-full max-w-sm animate-scale-in">
             <div className="text-center mb-4">
               <div className="text-4xl mb-2">🗑️</div>
-              <div className="font-bold" style={{ color: 'var(--text)' }}>Delete Transaction?</div>
-              <div className="text-sm mt-1" style={{ color: 'var(--sub)' }}>This action cannot be undone.</div>
+              <div className="font-bold" style={{ color: 'var(--text)' }}>Delete Entry?</div>
+              <div className="text-sm mt-1" style={{ color: 'var(--sub)' }}>Wallet balance will be adjusted automatically.</div>
             </div>
             <div className="flex gap-3">
               <button disabled={deleting} className="neu-btn flex-1 py-3 text-sm font-medium" onClick={() => setDeleteConfirm(null)}>

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
+import toast from 'react-hot-toast'
 import { supabase } from '../lib/supabase'
-import { isInMonthYear, parseLocalDate } from '../lib/dateUtils'
+import { isInMonthYear, parseLocalDate, toLocalDateString } from '../lib/dateUtils'
 
 const CATEGORIES = [
   { id: null, name: 'Food', icon: '🍕', default_type: 'necessary', color: '#F97316' },
@@ -13,9 +14,21 @@ const CATEGORIES = [
   { id: null, name: 'Other', icon: '📦', default_type: 'necessary', color: '#6B7280' },
 ]
 
-const STALE_MS = 60 * 1000 // 1 minute cache window; mutations keep state live
+const STALE_MS = 60 * 1000
 let activeFetchPromise = null
 let activeFetchUserId = null
+let recurringCheckedForUser = null
+let syncProfileCallback = null
+
+export function registerProfileSync(fn) {
+  syncProfileCallback = fn
+}
+
+function syncProfile(profile) {
+  if (profile && syncProfileCallback) {
+    syncProfileCallback(profile)
+  }
+}
 
 function sortTransactionsDesc(list) {
   return [...list].sort((a, b) => {
@@ -31,6 +44,7 @@ export const useFinanceStore = create((set, get) => ({
   categories: [],
   budgets: [],
   savingsGoals: [],
+  recurringRules: [],
   loading: false,
   error: null,
   loadedUserId: null,
@@ -39,11 +53,13 @@ export const useFinanceStore = create((set, get) => ({
   reset: () => {
     activeFetchPromise = null
     activeFetchUserId = null
+    recurringCheckedForUser = null
     set({
       transactions: [],
       categories: [],
       budgets: [],
       savingsGoals: [],
+      recurringRules: [],
       loading: false,
       error: null,
       loadedUserId: null,
@@ -56,19 +72,38 @@ export const useFinanceStore = create((set, get) => ({
     return get().transactions.filter(t => isInMonthYear(t.date, month, year))
   },
 
+  getMonthExpenses: (month, year) => {
+    return get().transactions.filter(
+      t => isInMonthYear(t.date, month, year) && (!t.entry_kind || t.entry_kind === 'expense')
+    )
+  },
+
+  getMonthIncome: (month, year) => {
+    return get()
+      .transactions.filter(t => isInMonthYear(t.date, month, year) && t.entry_kind === 'income')
+      .reduce((s, t) => s + Number(t.amount || 0), 0)
+  },
+
+  getPendingReimbursements: () => {
+    return get()
+      .transactions.filter(t => t.is_shared && !t.reimbursed && Number(t.reimbursable_amount) > 0)
+      .reduce((s, t) => s + Number(t.reimbursable_amount || 0), 0)
+  },
+
   getStats: (month, year) => {
-    const txs = get().getMonthTransactions(month, year)
-    const totalSpent = txs.reduce((s, t) => s + Number(t.amount), 0)
-    const necessary = txs.filter(t => t.type === 'necessary').reduce((s, t) => s + Number(t.amount), 0)
-    const unnecessary = txs.filter(t => t.type === 'unnecessary').reduce((s, t) => s + Number(t.amount), 0)
+    const expenses = get().getMonthExpenses(month, year)
+    const totalSpent = expenses.reduce((s, t) => s + Number(t.amount), 0)
+    const necessary = expenses.filter(t => t.type === 'necessary').reduce((s, t) => s + Number(t.amount), 0)
+    const unnecessary = expenses.filter(t => t.type === 'unnecessary').reduce((s, t) => s + Number(t.amount), 0)
     const score = totalSpent > 0 ? Math.round(100 - (unnecessary / totalSpent) * 100) : 100
-    return { totalSpent, necessary, unnecessary, score }
+    const totalIncome = get().getMonthIncome(month, year)
+    return { totalSpent, necessary, unnecessary, score, totalIncome }
   },
 
   getCategorySpend: (month, year) => {
-    const txs = get().getMonthTransactions(month, year)
+    const expenses = get().getMonthExpenses(month, year)
     const byCategory = {}
-    txs.forEach(t => {
+    expenses.forEach(t => {
       const key = t.category_id
       if (key) {
         byCategory[key] = (byCategory[key] || 0) + Number(t.amount)
@@ -81,17 +116,19 @@ export const useFinanceStore = create((set, get) => ({
     const now = new Date()
     const weekAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7)
     const recentTxs = get().transactions.filter(t => {
+      if (t.entry_kind && t.entry_kind !== 'expense') return false
       const d = parseLocalDate(t.date)
       return d && d >= weekAgo
     })
     const merchantCount = {}
     recentTxs.forEach(t => {
       if (t.merchant_name) {
-        merchantCount[t.merchant_name] = (merchantCount[t.merchant_name] || 0) + 1
+        const key = t.merchant_name.trim()
+        merchantCount[key] = (merchantCount[key] || 0) + 1
       }
     })
     return Object.entries(merchantCount)
-      .filter(([, count]) => count > 3)
+      .filter(([, count]) => count >= 3)
       .map(([name, count]) => ({ name, count }))
   },
 
@@ -108,7 +145,6 @@ export const useFinanceStore = create((set, get) => ({
 
     if (isFresh) return
 
-    // Deduplicate concurrent calls for the same user
     if (activeFetchPromise && activeFetchUserId === userId && !force) {
       return activeFetchPromise
     }
@@ -118,7 +154,21 @@ export const useFinanceStore = create((set, get) => ({
 
     activeFetchPromise = (async () => {
       try {
-        const [txRes, catRes, budRes, goalsRes] = await Promise.all([
+        // Process due recurring subscriptions once per login session
+        if (recurringCheckedForUser !== userId) {
+          recurringCheckedForUser = userId
+          const { data: recRes, error: recErr } = await supabase.rpc('process_due_subscriptions', {
+            p_today: toLocalDateString(new Date()),
+          })
+          if (!recErr && recRes?.logged?.length > 0) {
+            if (recRes.profile) syncProfile(recRes.profile)
+            toast.success(
+              `Auto-logged ${recRes.logged.length} due subscription${recRes.logged.length > 1 ? 's' : ''} 🔄`
+            )
+          }
+        }
+
+        const [txRes, catRes, budRes, goalsRes, rulesRes] = await Promise.all([
           supabase
             .from('transactions')
             .select('*, categories(*)')
@@ -128,6 +178,7 @@ export const useFinanceStore = create((set, get) => ({
           supabase.from('categories').select('*').order('sort_order'),
           supabase.from('budgets').select('*, categories(*)').eq('user_id', userId),
           supabase.from('savings_goals').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
+          supabase.from('recurring_rules').select('*, categories(*)').eq('user_id', userId).order('billing_day', { ascending: true }),
         ])
 
         const firstErr = txRes.error || catRes.error || budRes.error || goalsRes.error
@@ -135,7 +186,7 @@ export const useFinanceStore = create((set, get) => ({
 
         const rawCats = catRes.data || []
         const uniqueCats = rawCats.length
-          ? [...new Map(rawCats.map(c => [c.name, c])).values()]
+          ? [...new Map(rawCats.map(c => [`${c.user_id || 'global'}:${c.name.toLowerCase()}`, c])).values()]
           : CATEGORIES
 
         set({
@@ -143,6 +194,7 @@ export const useFinanceStore = create((set, get) => ({
           categories: uniqueCats,
           budgets: budRes.data || [],
           savingsGoals: goalsRes.data || [],
+          recurringRules: rulesRes.data || [],
           loadedUserId: userId,
           lastFetchedAt: Date.now(),
           error: null,
@@ -160,99 +212,161 @@ export const useFinanceStore = create((set, get) => ({
     return activeFetchPromise
   },
 
-  // ── Mutations ────────────────────────────────────────────
+  // ── Ledger Mutations (Atomic DB RPCs keeping wallets in sync) ──
   addTransaction: async (tx) => {
     const amount = Number(tx.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
-      throw new Error('Transaction amount must be greater than zero')
+      throw new Error('Amount must be greater than zero')
     }
-    if (!tx.category_id) {
+    const entryKind = tx.entry_kind || 'expense'
+    if (!['expense', 'income', 'transfer'].includes(entryKind)) {
+      throw new Error('Invalid entry kind')
+    }
+    if (entryKind === 'expense' && !tx.category_id) {
       throw new Error('Category is required — please wait for categories to load')
     }
-    if (!['necessary', 'unnecessary'].includes(tx.type)) {
-      throw new Error('Invalid transaction type')
-    }
-    if (!['cash', 'upi', 'card'].includes(tx.payment_method || 'upi')) {
-      throw new Error('Invalid payment method')
-    }
 
-    const payload = {
-      user_id: tx.user_id,
-      category_id: tx.category_id,
-      amount: Math.round(amount * 100) / 100,
-      type: tx.type,
-      note: tx.note ? String(tx.note).trim().slice(0, 200) : null,
-      payment_method: tx.payment_method || 'upi',
-      merchant_name: tx.merchant_name ? String(tx.merchant_name).trim().slice(0, 120) : null,
-      date: tx.date,
-      is_recurring: Boolean(tx.is_recurring),
-    }
+    const { data, error } = await supabase.rpc('record_ledger_entry', {
+      p_entry_kind: entryKind,
+      p_amount: Math.round(amount * 100) / 100,
+      p_payment_method: tx.payment_method || 'upi',
+      p_date: tx.date || toLocalDateString(new Date()),
+      p_category_id: tx.category_id || null,
+      p_type: tx.type || 'necessary',
+      p_note: tx.note ? String(tx.note).trim().slice(0, 200) : null,
+      p_merchant_name: tx.merchant_name ? String(tx.merchant_name).trim().slice(0, 120) : null,
+      p_income_source: tx.income_source ? String(tx.income_source).trim().slice(0, 60) : null,
+      p_to_payment_method: tx.to_payment_method || null,
+      p_is_recurring: Boolean(tx.is_recurring),
+      p_is_shared: Boolean(tx.is_shared),
+      p_split_with: tx.split_with ? String(tx.split_with).trim().slice(0, 120) : null,
+      p_reimbursable_amount: tx.is_shared ? Math.max(0, Number(tx.reimbursable_amount) || 0) : 0,
+    })
 
-    const { data, error } = await supabase
-      .from('transactions')
-      .insert(payload)
-      .select('*, categories(*)')
-      .single()
     if (error) throw error
 
-    set(state => ({ transactions: sortTransactionsDesc([data, ...state.transactions]) }))
-    return data
+    if (data?.profile) syncProfile(data.profile)
+    if (data?.transaction) {
+      set(state => ({
+        transactions: sortTransactionsDesc([data.transaction, ...state.transactions]),
+        recurringRules: data.recurring_rule
+          ? [...state.recurringRules, data.recurring_rule]
+          : state.recurringRules,
+      }))
+    }
+    return data?.transaction
   },
 
   updateTransaction: async (id, updates) => {
-    const clean = {}
-    if ('category_id' in updates) {
-      if (!updates.category_id) throw new Error('Category is required')
-      clean.category_id = updates.category_id
-    }
-    if ('amount' in updates) {
-      const amt = Number(updates.amount)
-      if (!Number.isFinite(amt) || amt <= 0) throw new Error('Amount must be greater than zero')
-      clean.amount = Math.round(amt * 100) / 100
-    }
-    if ('type' in updates) {
-      if (!['necessary', 'unnecessary'].includes(updates.type)) throw new Error('Invalid type')
-      clean.type = updates.type
-    }
-    if ('payment_method' in updates) {
-      if (!['cash', 'upi', 'card'].includes(updates.payment_method)) throw new Error('Invalid payment method')
-      clean.payment_method = updates.payment_method
-    }
-    if ('note' in updates) {
-      const trimmed = String(updates.note ?? '').trim()
-      clean.note = trimmed ? trimmed.slice(0, 200) : null
-    }
-    if ('merchant_name' in updates) {
-      const trimmed = String(updates.merchant_name ?? '').trim()
-      clean.merchant_name = trimmed ? trimmed.slice(0, 120) : null
-    }
-    if ('date' in updates && updates.date) {
-      clean.date = updates.date
-    }
-    if ('is_recurring' in updates) {
-      clean.is_recurring = Boolean(updates.is_recurring)
-    }
+    const existing = get().transactions.find(t => t.id === id)
+    if (!existing) throw new Error('Transaction not found')
 
+    const amt = Number(updates.amount ?? existing.amount)
+    if (!Number.isFinite(amt) || amt <= 0) throw new Error('Amount must be greater than zero')
+
+    const { data, error } = await supabase.rpc('update_ledger_entry', {
+      p_tx_id: id,
+      p_amount: Math.round(amt * 100) / 100,
+      p_payment_method: updates.payment_method ?? existing.payment_method ?? 'upi',
+      p_date: updates.date ?? existing.date,
+      p_category_id: updates.category_id ?? existing.category_id,
+      p_type: updates.type ?? existing.type ?? 'necessary',
+      p_note: 'note' in updates ? (updates.note ? String(updates.note).trim().slice(0, 200) : null) : existing.note,
+      p_merchant_name: 'merchant_name' in updates ? (updates.merchant_name ? String(updates.merchant_name).trim().slice(0, 120) : null) : existing.merchant_name,
+      p_is_recurring: 'is_recurring' in updates ? Boolean(updates.is_recurring) : Boolean(existing.is_recurring),
+      p_is_shared: 'is_shared' in updates ? Boolean(updates.is_shared) : Boolean(existing.is_shared),
+      p_split_with: 'split_with' in updates ? (updates.split_with || null) : existing.split_with,
+      p_reimbursable_amount: 'reimbursable_amount' in updates ? Math.max(0, Number(updates.reimbursable_amount) || 0) : Number(existing.reimbursable_amount || 0),
+    })
+
+    if (error) throw error
+
+    if (data?.profile) syncProfile(data.profile)
+    if (data?.transaction) {
+      set(state => ({
+        transactions: sortTransactionsDesc(state.transactions.map(t => (t.id === id ? data.transaction : t))),
+      }))
+    }
+    return data?.transaction
+  },
+
+  deleteTransaction: async (id) => {
+    const { data, error } = await supabase.rpc('delete_ledger_entry', { p_tx_id: id })
+    if (error) throw error
+
+    if (data?.profile) syncProfile(data.profile)
+    set(state => ({ transactions: state.transactions.filter(t => t.id !== id) }))
+  },
+
+  settleReimbursement: async (txId, wallet = 'upi') => {
+    const { data, error } = await supabase.rpc('settle_reimbursement', {
+      p_tx_id: txId,
+      p_credit_wallet: wallet,
+    })
+    if (error) throw error
+
+    if (data?.profile) syncProfile(data.profile)
+    set(state => {
+      let nextTxs = state.transactions.map(t => (t.id === txId ? data.transaction : t))
+      if (data?.income_transaction) {
+        nextTxs = [data.income_transaction, ...nextTxs]
+      }
+      return { transactions: sortTransactionsDesc(nextTxs) }
+    })
+    return data
+  },
+
+  // ── Custom Categories ──────────────────────────────────────
+  createCustomCategory: async ({ user_id, name, icon, default_type, color }) => {
+    const cleanName = String(name || '').trim()
+    if (!cleanName) throw new Error('Category name is required')
     const { data, error } = await supabase
-      .from('transactions')
-      .update(clean)
+      .from('categories')
+      .insert({
+        user_id,
+        name: cleanName.slice(0, 30),
+        icon: icon || '🏷️',
+        default_type: default_type === 'unnecessary' ? 'unnecessary' : 'necessary',
+        color: color || '#F97316',
+        sort_order: 50,
+      })
+      .select()
+      .single()
+    if (error) throw error
+    set(state => ({ categories: [...state.categories, data] }))
+    return data
+  },
+
+  deleteCustomCategory: async (id) => {
+    const { error } = await supabase.from('categories').delete().eq('id', id)
+    if (error) throw error
+    set(state => ({ categories: state.categories.filter(c => c.id !== id) }))
+  },
+
+  // ── Recurring Rules ────────────────────────────────────────
+  toggleRecurringRule: async (id, isActive) => {
+    const { data, error } = await supabase
+      .from('recurring_rules')
+      .update({ is_active: Boolean(isActive) })
       .eq('id', id)
       .select('*, categories(*)')
       .single()
     if (error) throw error
-
     set(state => ({
-      transactions: sortTransactionsDesc(state.transactions.map(t => (t.id === id ? data : t))),
+      recurringRules: state.recurringRules.map(r => (r.id === id ? data : r)),
     }))
     return data
   },
 
-  deleteTransaction: async (id) => {
-    const { error } = await supabase.from('transactions').delete().eq('id', id)
+  deleteRecurringRule: async (id) => {
+    const { error } = await supabase.from('recurring_rules').delete().eq('id', id)
     if (error) throw error
-    set(state => ({ transactions: state.transactions.filter(t => t.id !== id) }))
+    set(state => ({
+      recurringRules: state.recurringRules.filter(r => r.id !== id),
+    }))
   },
 
+  // ── Budgets & Savings Goals ────────────────────────────────
   upsertBudget: async (budget) => {
     const limitAmount = Number(budget.limit_amount)
     if (!Number.isFinite(limitAmount) || limitAmount < 0) {
@@ -361,10 +475,6 @@ export const useFinanceStore = create((set, get) => ({
     set(state => ({ savingsGoals: state.savingsGoals.filter(g => g.id !== id) }))
   },
 
-  /**
-   * Atomic server-side deposit/withdraw between wallet & savings goal.
-   * Uses Postgres row locking (FOR UPDATE) via RPC to prevent race conditions.
-   */
   transferSavingsGoal: async ({ goalId, amount, direction, wallet, month, year }) => {
     const num = Number(amount)
     if (!Number.isFinite(num) || num <= 0) {
@@ -382,6 +492,7 @@ export const useFinanceStore = create((set, get) => ({
 
     if (error) throw error
 
+    if (data?.profile) syncProfile(data.profile)
     if (data?.goal) {
       set(state => ({
         savingsGoals: state.savingsGoals.map(g => (g.id === data.goal.id ? data.goal : g)),

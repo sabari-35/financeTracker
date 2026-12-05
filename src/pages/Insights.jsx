@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
-import { RefreshCw, AlertCircle } from 'lucide-react'
+import { RefreshCw, AlertCircle, PauseCircle, PlayCircle, Trash2, Flame } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
@@ -43,9 +43,13 @@ function TipCard({ tip, index }) {
 
 export default function Insights() {
   const user = useAuthStore(state => state.user)
+  const profile = useAuthStore(state => state.profile)
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const transactions = useFinanceStore(state => state.transactions)
-  const getMonthTransactions = useFinanceStore(state => state.getMonthTransactions)
+  const recurringRules = useFinanceStore(state => state.recurringRules)
+  const toggleRecurringRule = useFinanceStore(state => state.toggleRecurringRule)
+  const deleteRecurringRule = useFinanceStore(state => state.deleteRecurringRule)
+  const getMonthExpenses = useFinanceStore(state => state.getMonthExpenses)
   const getStats = useFinanceStore(state => state.getStats)
 
   const [showAdd, setShowAdd] = useState(false)
@@ -62,6 +66,8 @@ export default function Insights() {
   const now = new Date()
   const month = now.getMonth() + 1
   const year = now.getFullYear()
+  const dayOfMonth = now.getDate()
+  const daysInMonth = new Date(year, month, 0).getDate()
 
   useEffect(() => {
     if (user?.id) fetchAll(user.id)
@@ -73,11 +79,11 @@ export default function Insights() {
       const today = new Date()
       const cutoff = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30)
       const last30 = transactions.filter(t => {
+        if (t.entry_kind && t.entry_kind !== 'expense') return false
         const d = parseLocalDate(t.date)
         return d && d >= cutoff
       })
 
-      // Summarise by category
       const summary = {}
       last30.forEach(t => {
         const cat = t.categories?.name || 'Other'
@@ -127,12 +133,11 @@ export default function Insights() {
     return data
   }, [month, year, transactions, getStats])
 
-  // Top unnecessary categories this month
-  const monthTxs = useMemo(() => getMonthTransactions(month, year), [month, year, transactions, getMonthTransactions])
+  const monthExpenses = useMemo(() => getMonthExpenses(month, year), [month, year, transactions, getMonthExpenses])
 
   const top3Unnecessary = useMemo(() => {
     const unnecessaryByCategory = {}
-    monthTxs.filter(t => t.type === 'unnecessary').forEach(t => {
+    monthExpenses.filter(t => t.type === 'unnecessary').forEach(t => {
       const cat = t.categories?.name || 'Other'
       if (!unnecessaryByCategory[cat]) {
         unnecessaryByCategory[cat] = { total: 0, txs: [] }
@@ -143,23 +148,23 @@ export default function Insights() {
     return Object.entries(unnecessaryByCategory)
       .sort((a, b) => b[1].total - a[1].total)
       .slice(0, 3)
-  }, [monthTxs])
+  }, [monthExpenses])
 
-  // Deduplicate recurring subscriptions by distinct label (note/merchant/id), NOT category name
-  // (otherwise Netflix + Spotify + iCloud all collapse into a single "Subscriptions" row!)
-  const uniqueRecurring = useMemo(() => {
+  const uniqueRecurringFallback = useMemo(() => {
+    if (recurringRules.length > 0) return []
     const recurringTxs = transactions.filter(t => t.is_recurring)
     const byKey = new Map()
     for (const t of recurringTxs) {
       const key = (t.note || t.merchant_name || t.categories?.name || t.id).trim().toLowerCase()
-      if (!byKey.has(key)) {
-        byKey.set(key, t)
-      }
+      if (!byKey.has(key)) byKey.set(key, t)
     }
     return Array.from(byKey.values())
-  }, [transactions])
+  }, [transactions, recurringRules])
 
   const stats = useMemo(() => getStats(month, year), [month, year, transactions, getStats])
+  const dailyAvg = dayOfMonth > 0 ? Math.round(stats.totalSpent / dayOfMonth) : 0
+  const projectedMonthEnd = Math.round(dailyAvg * daysInMonth)
+  const budget = Number(profile?.monthly_budget || 0)
 
   const CustomTooltip = ({ active, payload, label }) => {
     if (!active || !payload?.length) return null
@@ -181,12 +186,12 @@ export default function Insights() {
         <Header />
         <div className="section-title mb-4">AI Insights 🧠</div>
 
-        {/* This Month Summary */}
+        {/* This Month Summary + Burn Rate */}
         <div className="neu-card p-4 mb-4">
           <div className="text-sm font-bold mb-3" style={{ color: 'var(--text)' }}>This Month</div>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-3 gap-3 mb-3">
             {[
-              { label: 'Total', value: stats.totalSpent, color: '#F97316' },
+              { label: 'Total Spent', value: stats.totalSpent, color: '#F97316' },
               { label: 'Necessary', value: stats.necessary, color: '#22C55E' },
               { label: 'Unnecessary', value: stats.unnecessary, color: '#EF4444' },
             ].map(s => (
@@ -197,6 +202,16 @@ export default function Insights() {
                 <div className="text-[10px]" style={{ color: 'var(--sub)' }}>{s.label}</div>
               </div>
             ))}
+          </div>
+
+          <div className="border-t pt-3 flex items-center justify-between text-xs" style={{ borderColor: 'var(--border)' }}>
+            <span className="flex items-center gap-1.5" style={{ color: 'var(--sub)' }}>
+              <Flame size={14} style={{ color: '#F97316' }} />
+              Burn rate: <strong style={{ color: 'var(--text)' }}>₹{dailyAvg.toLocaleString('en-IN')}/day</strong>
+            </span>
+            <span style={{ color: budget > 0 && projectedMonthEnd > budget ? '#EF4444' : '#22C55E', fontWeight: 700 }}>
+              Est. ₹{projectedMonthEnd.toLocaleString('en-IN')}
+            </span>
           </div>
         </div>
 
@@ -216,7 +231,6 @@ export default function Insights() {
                   <div className="flex-1 text-sm font-bold" style={{ color: 'var(--text)' }}>{cat}</div>
                   <div className="text-sm font-bold" style={{ color: '#EF4444' }}>₹{data.total.toLocaleString('en-IN')}</div>
                 </div>
-                {/* Sublist of transactions */}
                 <div className="pl-9 space-y-1.5">
                   {data.txs.map(tx => (
                     <div key={tx.id} className="flex justify-between items-center text-xs">
@@ -267,7 +281,7 @@ export default function Insights() {
         ) : aiTips.length === 0 ? (
           <div className="neu-card p-6 text-center mb-4">
             <div className="text-sm" style={{ color: 'var(--sub)' }}>
-              Add some transactions to unlock personalized AI spending insights.
+              Add some expenses to unlock personalized AI spending insights.
             </div>
           </div>
         ) : (
@@ -276,28 +290,72 @@ export default function Insights() {
           </div>
         )}
 
-        {/* Subscription Audit */}
-        {uniqueRecurring.length > 0 && (
+        {/* Auto-Logging Recurring Subscriptions */}
+        {(recurringRules.length > 0 || uniqueRecurringFallback.length > 0) && (
           <div className="neu-card p-4 mb-4">
-            <div className="text-sm font-bold mb-3 flex items-center gap-2" style={{ color: 'var(--text)' }}>
-              📱 Subscription Audit ({uniqueRecurring.length})
+            <div className="text-sm font-bold mb-3 flex items-center justify-between" style={{ color: 'var(--text)' }}>
+              <span>📱 Auto-Log Subscriptions ({recurringRules.length || uniqueRecurringFallback.length})</span>
+              <span className="text-[10px] font-medium" style={{ color: 'var(--sub)' }}>Auto-logged monthly</span>
             </div>
-            {uniqueRecurring.map(tx => (
-              <div key={tx.id} className="flex items-center gap-3 py-2 border-b last:border-b-0" style={{ borderColor: 'var(--border)' }}>
-                <div className="icon-box text-lg">{tx.categories?.icon || '📦'}</div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm truncate" style={{ color: 'var(--text)' }}>
-                    {tx.note || tx.merchant_name || tx.categories?.name}
+
+            {recurringRules.length > 0
+              ? recurringRules.map(rule => (
+                  <div key={rule.id} className="flex items-center gap-3 py-2.5 border-b last:border-b-0" style={{ borderColor: 'var(--border)', opacity: rule.is_active ? 1 : 0.55 }}>
+                    <div className="icon-box text-lg">{rule.categories?.icon || '📱'}</div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-semibold truncate" style={{ color: 'var(--text)' }}>
+                        {rule.note || rule.merchant_name || rule.categories?.name}
+                      </div>
+                      <div className="text-[10px]" style={{ color: 'var(--sub)' }}>
+                        Day {rule.billing_day} • {rule.payment_method?.toUpperCase()} • {rule.is_active ? 'Active' : 'Paused'}
+                      </div>
+                    </div>
+                    <div className="text-sm font-bold mr-1" style={{ color: '#EF4444' }}>
+                      ₹{Number(rule.amount).toLocaleString('en-IN')}
+                    </div>
+                    <button
+                      onClick={async () => {
+                        try {
+                          await toggleRecurringRule(rule.id, !rule.is_active)
+                          toast.success(rule.is_active ? 'Paused subscription' : 'Resumed subscription')
+                        } catch (e) { toast.error(e.message) }
+                      }}
+                      className="neu-btn w-8 h-8 flex items-center justify-center"
+                      style={{ color: rule.is_active ? '#F59E0B' : '#22C55E' }}
+                      title={rule.is_active ? 'Pause' : 'Resume'}
+                    >
+                      {rule.is_active ? <PauseCircle size={15} /> : <PlayCircle size={15} />}
+                    </button>
+                    <button
+                      onClick={async () => {
+                        if (window.confirm('Stop auto-logging this subscription?')) {
+                          try { await deleteRecurringRule(rule.id); toast.success('Rule removed') }
+                          catch (e) { toast.error(e.message) }
+                        }
+                      }}
+                      className="neu-btn w-8 h-8 flex items-center justify-center"
+                      style={{ color: '#EF4444' }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   </div>
-                  <div className="text-[10px]" style={{ color: 'var(--sub)' }}>
-                    {tx.categories?.name} • {tx.payment_method?.toUpperCase()}
+                ))
+              : uniqueRecurringFallback.map(tx => (
+                  <div key={tx.id} className="flex items-center gap-3 py-2 border-b last:border-b-0" style={{ borderColor: 'var(--border)' }}>
+                    <div className="icon-box text-lg">{tx.categories?.icon || '📦'}</div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm truncate" style={{ color: 'var(--text)' }}>
+                        {tx.note || tx.merchant_name || tx.categories?.name}
+                      </div>
+                      <div className="text-[10px]" style={{ color: 'var(--sub)' }}>
+                        {tx.categories?.name} • {tx.payment_method?.toUpperCase()}
+                      </div>
+                    </div>
+                    <div className="text-sm font-bold" style={{ color: '#EF4444' }}>
+                      ₹{Number(tx.amount).toLocaleString('en-IN')}
+                    </div>
                   </div>
-                </div>
-                <div className="text-sm font-bold" style={{ color: '#EF4444' }}>
-                  ₹{Number(tx.amount).toLocaleString('en-IN')}
-                </div>
-              </div>
-            ))}
+                ))}
           </div>
         )}
       </div>

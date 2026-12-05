@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { Pencil, Trash2, PlusCircle, Banknote, Smartphone, CreditCard } from 'lucide-react'
+import { Pencil, Trash2, PlusCircle, Banknote, Smartphone, CreditCard, ArrowRightLeft, TrendingUp } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
-import { isInMonthYear, getSpentByMethod, formatLocalDate } from '../lib/dateUtils'
+import { isInMonthYear, getSpentByMethod, getIncomeByMethod, formatLocalDate } from '../lib/dateUtils'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import QuickAddModal from '../components/QuickAdd/QuickAddModal'
@@ -20,13 +20,15 @@ const CATEGORIES = [
   { name: 'Other',         icon: '📦', color: '#6B7280' },
 ]
 
+const CUSTOM_EMOJIS = ['🏷️', '☕', '🎮', '📚', '✈️', '🐾', '💈', '🎁', '🏋️', '🎵']
+const CUSTOM_COLORS = ['#F97316', '#3B82F6', '#22C55E', '#A855F7', '#EC4899', '#14B8A6']
+
 const WALLETS = [
   { key: 'cash_balance', label: 'Cash', icon: <Banknote size={24} strokeWidth={1.5} color="#15803d" fill="#86efac" style={{ filter: 'drop-shadow(0px 3px 5px rgba(34,197,94,0.4))' }} />, color: '#22C55E', payKey: 'cash' },
   { key: 'upi_balance',  label: 'UPI',  icon: <Smartphone size={24} strokeWidth={1.5} color="#1d4ed8" fill="#93c5fd" style={{ filter: 'drop-shadow(0px 3px 5px rgba(59,130,246,0.4))' }} />, color: '#3B82F6', payKey: 'upi'  },
   { key: 'card_balance', label: 'Card', icon: <CreditCard size={24} strokeWidth={1.5} color="#7e22ce" fill="#d8b4fe" style={{ filter: 'drop-shadow(0px 3px 5px rgba(168,85,247,0.4))' }} />, color: '#A855F7', payKey: 'card' },
 ]
 
-/* ── Small pencil edit button pinned top-right of a card ───── */
 function EditBtn({ onClick }) {
   return (
     <button
@@ -39,7 +41,6 @@ function EditBtn({ onClick }) {
   )
 }
 
-/* ── Dashboard-style stat card ──────────────────────────────── */
 function StatCard({ icon, iconBg, label, value, sub, color, onEdit }) {
   return (
     <div className="neu-card p-4 relative">
@@ -56,10 +57,9 @@ function StatCard({ icon, iconBg, label, value, sub, color, onEdit }) {
   )
 }
 
-/* ── Wallet card ────────────────────────────────────────────── */
-function WalletCard({ wallet, balance, spent, onEdit }) {
-  const remaining = balance - spent
-  const pct      = balance > 0 ? Math.min(100, (spent / balance) * 100) : 0
+function WalletCard({ wallet, balance, spent, income, onEdit }) {
+  const totalVolume = balance + spent
+  const pct      = totalVolume > 0 ? Math.min(100, (spent / totalVolume) * 100) : 0
   const barColor = pct < 60 ? wallet.color : pct < 85 ? '#F59E0B' : '#EF4444'
 
   return (
@@ -76,16 +76,17 @@ function WalletCard({ wallet, balance, spent, onEdit }) {
       </div>
 
       <div className="mt-1.5 flex flex-col gap-0.5">
+        {income > 0 && (
+          <div className="text-[9px] font-medium whitespace-nowrap" style={{ color: '#22C55E' }}>
+            +₹{income.toLocaleString('en-IN')} in
+          </div>
+        )}
         <div className="text-[9px] font-medium whitespace-nowrap" style={{ color: '#EF4444' }}>
           −₹{spent.toLocaleString('en-IN')} spent
         </div>
-        <div className="text-[9px] font-bold whitespace-nowrap"
-          style={{ color: remaining >= 0 ? '#22C55E' : '#EF4444' }}>
-          {remaining < 0 ? '-' : ''}₹{Math.abs(remaining).toLocaleString('en-IN')} left
-        </div>
       </div>
 
-      {balance > 0 && (
+      {totalVolume > 0 && (
         <div className="neu-inset p-0.5 rounded-full mt-2">
           <div className="h-1 rounded-full transition-all duration-700"
             style={{ width: `${pct}%`, background: barColor, minWidth: pct > 0 ? 4 : 0 }} />
@@ -95,24 +96,41 @@ function WalletCard({ wallet, balance, spent, onEdit }) {
   )
 }
 
-/* ── Category limit card ────────────────────────────────────── */
-function CategoryCard({ cat, spent, limit, onEdit }) {
+function CategoryCard({ cat, spent, limit, isCustom, onEdit, onDelete }) {
   const pct   = limit > 0 ? Math.min(100, Math.round((spent / limit) * 100)) : 0
   const color = pct < 60 ? '#22C55E' : pct < 85 ? '#F59E0B' : '#EF4444'
 
   return (
     <div className="neu-card p-4 relative">
-      <EditBtn onClick={onEdit} />
+      <div className="absolute top-3 right-3 flex gap-1.5">
+        {isCustom && (
+          <button
+            onClick={onDelete}
+            className="w-8 h-8 rounded-xl flex items-center justify-center neu-btn"
+            style={{ color: '#EF4444' }}
+          >
+            <Trash2 size={13} />
+          </button>
+        )}
+        <button
+          onClick={onEdit}
+          className="w-8 h-8 rounded-xl flex items-center justify-center neu-btn"
+          style={{ color: '#F97316' }}
+        >
+          <Pencil size={13} />
+        </button>
+      </div>
 
       <div className="icon-box mb-3" style={{ fontSize: '1.2rem', background: `${cat.color}18` }}>
         {cat.icon}
       </div>
-      <div className="text-xs font-medium mb-1" style={{ color: 'var(--sub)' }}>{cat.name}</div>
+      <div className="text-xs font-medium mb-1 truncate pr-6" style={{ color: 'var(--sub)' }}>
+        {cat.name}
+      </div>
       <div className="text-xl font-bold" style={{ color: limit > 0 ? 'var(--text)' : 'var(--sub)' }}>
         {limit > 0 ? `₹${Number(limit).toLocaleString('en-IN')}` : 'No limit'}
       </div>
 
-      {/* Spent + % badge on same row */}
       <div className="flex items-center gap-1.5 mt-1">
         <span className="text-[11px]" style={{ color: 'var(--sub)' }}>
           Spent ₹{spent.toLocaleString('en-IN')}
@@ -135,7 +153,6 @@ function CategoryCard({ cat, spent, limit, onEdit }) {
   )
 }
 
-/* ── Main page ──────────────────────────────────────────────── */
 export default function Budget() {
   const user = useAuthStore(state => state.user)
   const profile = useAuthStore(state => state.profile)
@@ -152,8 +169,10 @@ export default function Budget() {
   const updateSavingsGoal = useFinanceStore(state => state.updateSavingsGoal)
   const deleteSavingsGoal = useFinanceStore(state => state.deleteSavingsGoal)
   const transferSavingsGoal = useFinanceStore(state => state.transferSavingsGoal)
+  const createCustomCategory = useFinanceStore(state => state.createCustomCategory)
+  const deleteCustomCategory = useFinanceStore(state => state.deleteCustomCategory)
 
-  const [showAdd, setShowAdd] = useState(false)
+  const [quickAddKind, setQuickAddKind] = useState(null) // null | 'expense' | 'income' | 'transfer'
 
   /* Budget state */
   const [monthlyBudget,  setMonthlyBudget]  = useState(0)
@@ -166,9 +185,12 @@ export default function Budget() {
   const [goalCreating,   setGoalCreating]   = useState(false)
   const [categoryLimits, setCategoryLimits] = useState({})
 
-  /* Bottom sheet state — one shared sheet, configured per-field */
-  const [sheet, setSheet] = useState(null)
+  /* Custom category creator */
+  const [showAddCat, setShowAddCat] = useState(false)
+  const [newCat, setNewCat] = useState({ name: '', icon: '🏷️', default_type: 'necessary', color: '#F97316' })
+  const [catSaving, setCatSaving] = useState(false)
 
+  const [sheet, setSheet] = useState(null)
   const openSheet = (config) => setSheet(config)
   const closeSheet = () => setSheet(null)
 
@@ -184,11 +206,13 @@ export default function Budget() {
     [transactions, month, year]
   )
 
-  const spentByMethod = useMemo(() => getSpentByMethod(monthTxs), [monthTxs])
+  const spentByMethod  = useMemo(() => getSpentByMethod(monthTxs), [monthTxs])
+  const incomeByMethod = useMemo(() => getIncomeByMethod(monthTxs), [monthTxs])
 
   const spentByCat = useMemo(() => {
     const spent = {}
     monthTxs.forEach(t => {
+      if (t.entry_kind && t.entry_kind !== 'expense') return
       const name = t.categories?.name || 'Other'
       spent[name] = (spent[name] || 0) + Number(t.amount)
     })
@@ -228,7 +252,6 @@ export default function Budget() {
       toast.success('Saved ✓')
     } catch (e) {
       toast.error(e.message || 'Failed to save')
-      // Revert local state to DB profile on error
       setMonthlyBudget(Number(profile?.monthly_budget || 0))
       setAlertThreshold(Number(profile?.alert_threshold || 80))
       setCashBalance(Number(profile?.cash_balance || 0))
@@ -252,9 +275,9 @@ export default function Budget() {
     }
   }
 
-  const totalAvailable =
-    (cashBalance + upiBalance + cardBalance) -
-    (spentByMethod.cash + spentByMethod.upi + spentByMethod.card)
+  // Live historical balance total across all 3 wallets
+  const totalAvailable = cashBalance + upiBalance + cardBalance
+  const totalSpentMonth = spentByMethod.cash + spentByMethod.upi + spentByMethod.card
 
   /* Atomic Server-Validated Savings Action Handler */
   const handleSavingsAction = async (goalId, amount, type, walletKey) => {
@@ -264,17 +287,12 @@ export default function Budget() {
     const currentGoalAmount = Number(goal.current_amount || 0)
     const walletBalance     = Number(profile?.[walletKey] || 0)
     const wKey              = walletKey.split('_')[0]
-    const spent             = spentByMethod[wKey] || 0
-    const available         = walletBalance - spent
 
     setTransferring(true)
     try {
       if (type === 'deposit') {
-        if (amount > available) {
-          throw new Error(`Insufficient funds in ${wKey.toUpperCase()}. Available: ₹${Math.max(0, available).toLocaleString('en-IN')}`)
-        }
-        if (walletBalance - amount < 0) {
-          throw new Error('Cannot deposit — wallet balance would go negative.')
+        if (amount > walletBalance) {
+          throw new Error(`Insufficient funds in ${wKey.toUpperCase()}. Available: ₹${walletBalance.toLocaleString('en-IN')}`)
         }
       } else {
         if (amount > currentGoalAmount) {
@@ -282,7 +300,6 @@ export default function Budget() {
         }
       }
 
-      // Single atomic Postgres RPC transaction (locks profile + goal rows)
       const res = await transferSavingsGoal({
         goalId,
         amount,
@@ -316,22 +333,22 @@ export default function Budget() {
         <div className="section-title mb-4">Budget &amp; Limits</div>
 
         {/* ── Wallets 3-col ─────────────────────────────── */}
-        <div className="text-xs font-bold mb-2 px-1" style={{ color: 'var(--sub)' }}>MY WALLETS</div>
+        <div className="text-xs font-bold mb-2 px-1" style={{ color: 'var(--sub)' }}>MY WALLETS (LIVE HISTORICAL)</div>
         <div className="grid grid-cols-3 gap-3 mb-3">
           {WALLETS.map(w => {
-            const bal    = w.key === 'cash_balance' ? cashBalance : w.key === 'upi_balance' ? upiBalance : cardBalance
-            const setBal = w.key === 'cash_balance' ? setCashBalance : w.key === 'upi_balance' ? setUpiBalance : setCardBalance
+            const bal = w.key === 'cash_balance' ? cashBalance : w.key === 'upi_balance' ? upiBalance : cardBalance
             return (
               <WalletCard
                 key={w.key}
                 wallet={w}
                 balance={bal}
                 spent={spentByMethod[w.payKey] || 0}
+                income={incomeByMethod[w.payKey] || 0}
                 onEdit={() => openSheet({
-                  title:   `Edit ${w.label} Balance`,
-                  label:   `${w.label} Balance (₹)`,
+                  title:   `Adjust ${w.label} Balance`,
+                  label:   `${w.label} Current Balance (₹)`,
                   current: bal,
-                  hint:    `Spent this month: ₹${(spentByMethod[w.payKey] || 0).toLocaleString('en-IN')}`,
+                  hint:    `Expenses & income adjust this automatically. Edit manually only to reconcile.`,
                   onConfirm: v => saveProfile({ [w.key]: v }),
                 })}
               />
@@ -339,12 +356,29 @@ export default function Budget() {
           })}
         </div>
 
-        {/* Total available */}
-        <div className="neu-card p-3 mb-5 flex justify-between items-center">
-          <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Total Available</span>
-          <span className="text-lg font-bold" style={{ color: totalAvailable >= 0 ? '#F97316' : '#EF4444' }}>
-            {totalAvailable < 0 ? '-' : ''}₹{Math.abs(totalAvailable).toLocaleString('en-IN')}
+        {/* Total available + Quick Income/Transfer buttons */}
+        <div className="neu-card p-3 mb-3 flex justify-between items-center">
+          <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Total Wallet Balance</span>
+          <span className="text-lg font-bold" style={{ color: '#F97316' }}>
+            ₹{totalAvailable.toLocaleString('en-IN')}
           </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 mb-5">
+          <button
+            onClick={() => setQuickAddKind('income')}
+            className="neu-btn py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+            style={{ color: '#22C55E' }}
+          >
+            <TrendingUp size={15} /> Record Income
+          </button>
+          <button
+            onClick={() => setQuickAddKind('transfer')}
+            className="neu-btn py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+            style={{ color: '#3B82F6' }}
+          >
+            <ArrowRightLeft size={15} /> Wallet Transfer
+          </button>
         </div>
 
         {/* ── Spending Controls 2-col ───────────────────── */}
@@ -364,7 +398,6 @@ export default function Budget() {
               onConfirm: v => saveProfile({ monthly_budget: v }),
             })}
           />
-          {/* Alert threshold */}
           <div className="neu-card p-4">
             <div className="icon-box mb-3" style={{ fontSize: '1.3rem', background: '#FFF0E6' }}>🔔</div>
             <div className="text-xs font-medium mb-1" style={{ color: 'var(--sub)' }}>Alert At</div>
@@ -542,15 +575,97 @@ export default function Budget() {
           </button>
         )}
 
-        {/* ── Category Limits 2-col grid ────────────────── */}
-        <div className="text-xs font-bold mb-2 px-1" style={{ color: 'var(--sub)' }}>CATEGORY LIMITS</div>
+        {/* ── Category Limits + Custom Categories ───────── */}
+        <div className="flex items-center justify-between mb-2 px-1">
+          <div className="text-xs font-bold" style={{ color: 'var(--sub)' }}>CATEGORY LIMITS</div>
+          <button
+            onClick={() => setShowAddCat(s => !s)}
+            className="text-xs font-bold flex items-center gap-1"
+            style={{ color: '#F97316' }}
+          >
+            <PlusCircle size={13} /> {showAddCat ? 'Close' : 'Custom Category'}
+          </button>
+        </div>
+
+        {showAddCat && (
+          <div className="neu-card p-4 mb-4 animate-slide-up">
+            <div className="text-sm font-bold mb-3" style={{ color: 'var(--text)' }}>New Custom Category</div>
+            <input
+              className="neu-input text-sm mb-3"
+              placeholder="Category name (e.g. Pets, Gym, Travel)"
+              maxLength={30}
+              value={newCat.name}
+              onChange={e => setNewCat(prev => ({ ...prev, name: e.target.value }))}
+            />
+            <div className="flex flex-wrap gap-2 mb-3">
+              {CUSTOM_EMOJIS.map(em => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => setNewCat(prev => ({ ...prev, icon: em }))}
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-lg neu-btn"
+                  style={{ border: newCat.icon === em ? '2px solid #F97316' : '2px solid transparent' }}
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex gap-1.5">
+                {CUSTOM_COLORS.map(col => (
+                  <button
+                    key={col}
+                    type="button"
+                    onClick={() => setNewCat(prev => ({ ...prev, color: col }))}
+                    className="w-6 h-6 rounded-full"
+                    style={{
+                      background: col,
+                      outline: newCat.color === col ? '2px solid var(--text)' : 'none',
+                      outlineOffset: 2,
+                    }}
+                  />
+                ))}
+              </div>
+              <select
+                className="neu-input text-xs py-2 w-auto"
+                value={newCat.default_type}
+                onChange={e => setNewCat(prev => ({ ...prev, default_type: e.target.value }))}
+              >
+                <option value="necessary">Necessary</option>
+                <option value="unnecessary">Unnecessary</option>
+              </select>
+            </div>
+            <button
+              disabled={catSaving}
+              className="btn-primary w-full py-2.5 text-sm"
+              onClick={async () => {
+                if (!newCat.name.trim()) return toast.error('Enter a category name')
+                setCatSaving(true)
+                try {
+                  await createCustomCategory({ user_id: user.id, ...newCat })
+                  setNewCat({ name: '', icon: '🏷️', default_type: 'necessary', color: '#F97316' })
+                  setShowAddCat(false)
+                  toast.success('Custom category added ✓')
+                } catch (e) {
+                  toast.error(e.message)
+                } finally {
+                  setCatSaving(false)
+                }
+              }}
+            >
+              {catSaving ? 'Creating...' : 'Create Category'}
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 gap-3 mb-8">
           {dbCats.map(cat => (
             <CategoryCard
-              key={cat.name}
+              key={cat.id || cat.name}
               cat={cat}
               spent={spentByCat[cat.name] || 0}
               limit={categoryLimits[cat.name] || 0}
+              isCustom={Boolean(cat.user_id && cat.user_id === user?.id)}
               onEdit={() => openSheet({
                 title:   `Edit ${cat.name} Limit`,
                 label:   `${cat.name} Monthly Limit (₹)`,
@@ -559,15 +674,26 @@ export default function Budget() {
                 hint:    `Spent so far: ₹${(spentByCat[cat.name] || 0).toLocaleString('en-IN')}`,
                 onConfirm: v => saveCatLimit(cat.name, v),
               })}
+              onDelete={async () => {
+                if (window.confirm(`Delete custom category "${cat.name}"?`)) {
+                  try {
+                    await deleteCustomCategory(cat.id)
+                    toast.success('Category deleted')
+                  } catch (e) {
+                    toast.error(e.message)
+                  }
+                }
+              }}
             />
           ))}
         </div>
       </div>
 
-      <BottomNav onAddClick={() => setShowAdd(true)} />
-      {showAdd && <QuickAddModal onClose={() => setShowAdd(false)} />}
+      <BottomNav onAddClick={() => setQuickAddKind('expense')} />
+      {quickAddKind && (
+        <QuickAddModal initialKind={quickAddKind} onClose={() => setQuickAddKind(null)} />
+      )}
 
-      {/* ── Shared bottom sheet ───────────────────────── */}
       <EditBottomSheet
         open={!!sheet}
         onClose={closeSheet}
@@ -579,30 +705,26 @@ export default function Budget() {
         min={sheet?.min ?? 0}
       />
 
-      {/* ── Savings Action Sheet ─────────────────────── */}
       <SavingsGoalSheet
         action={actionSheet}
         loading={transferring}
         onClose={() => !transferring && setActionSheet(null)}
         onAction={handleSavingsAction}
         profile={profile}
-        spentByMethod={spentByMethod}
         totalAvailable={totalAvailable}
         monthlyBudget={monthlyBudget}
-        totalSpent={spentByMethod.cash + spentByMethod.upi + spentByMethod.card}
+        totalSpent={totalSpentMonth}
       />
     </div>
   )
 }
 
-/* ── Specialized Savings Goal Sheet ─────────────────────────── */
 function SavingsGoalSheet({
   action,
   loading,
   onClose,
   onAction,
   profile,
-  spentByMethod,
   totalAvailable,
   monthlyBudget,
   totalSpent,
@@ -610,7 +732,6 @@ function SavingsGoalSheet({
   const [amount, setAmount] = useState('')
   const [wallet, setWallet] = useState('upi_balance')
 
-  // Reset input whenever sheet opens for a new goal/action
   useEffect(() => {
     if (action) {
       setAmount('')
@@ -621,7 +742,6 @@ function SavingsGoalSheet({
   if (!action) return null
   const { goal, type } = action
 
-  // Actual Savings = Total Available - (Planned Budget - Already Spent)
   const budgetLeft = Math.max(0, monthlyBudget - totalSpent)
   const actualSavings = Math.max(0, totalAvailable - budgetLeft)
 
@@ -661,7 +781,7 @@ function SavingsGoalSheet({
               <span className="text-sm font-bold text-blue-800">₹{actualSavings.toLocaleString('en-IN')}</span>
             </div>
             <div className="text-[9px] text-blue-500 max-w-[140px] text-right italic">
-              Money left from past months (Total Balance − Budget Left)
+              Money left after reserving remaining monthly budget
             </div>
           </div>
         )}
@@ -684,8 +804,6 @@ function SavingsGoalSheet({
         <div className="grid grid-cols-3 gap-3 mb-8">
           {WALLETS.map(w => {
             const balance = Number(profile?.[w.key] || 0)
-            const spent   = spentByMethod[w.payKey] || 0
-            const left    = balance - spent
             const active  = wallet === w.key
 
             return (
@@ -702,7 +820,7 @@ function SavingsGoalSheet({
               >
                 <div style={{ opacity: active ? 1 : 0.7 }}>{w.icon}</div>
                 <div className="text-[10px] font-bold mt-1 uppercase">{w.label}</div>
-                <div className="text-[9px] mt-0.5 opacity-80">₹{Math.max(0, left).toLocaleString('en-IN')}</div>
+                <div className="text-[9px] mt-0.5 opacity-80">₹{Math.max(0, balance).toLocaleString('en-IN')}</div>
               </button>
             )
           })}

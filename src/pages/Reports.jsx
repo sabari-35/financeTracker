@@ -5,7 +5,6 @@ import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
 import { useThemeStore } from '../store/themeStore'
-import { getSpentByMethod } from '../lib/dateUtils'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import CircularProgress from '../components/ui/CircularProgress'
@@ -21,7 +20,7 @@ export default function Reports() {
   const dark = useThemeStore(state => state.dark)
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const getStats = useFinanceStore(state => state.getStats)
-  const getMonthTransactions = useFinanceStore(state => state.getMonthTransactions)
+  const getMonthExpenses = useFinanceStore(state => state.getMonthExpenses)
   const transactions = useFinanceStore(state => state.transactions)
 
   const now = new Date()
@@ -41,25 +40,17 @@ export default function Reports() {
   }, [user?.id, fetchAll])
 
   const stats = useMemo(() => getStats(viewMonth + 1, viewYear), [viewMonth, viewYear, transactions, getStats])
-  const monthTxs = useMemo(() => getMonthTransactions(viewMonth + 1, viewYear), [viewMonth, viewYear, transactions, getMonthTransactions])
+  const monthExpenses = useMemo(() => getMonthExpenses(viewMonth + 1, viewYear), [viewMonth, viewYear, transactions, getMonthExpenses])
 
-  // Current month transactions always used for live Wallet Net Worth (never mix historical spend with today's wallet balance)
-  const currentMonthTxs = useMemo(
-    () => getMonthTransactions(currentMonthIdx + 1, currentYear),
-    [currentMonthIdx, currentYear, transactions, getMonthTransactions]
-  )
-
-  // Pie chart data
   const pieData = useMemo(() => {
     const catSpend = {}
-    monthTxs.forEach(t => {
+    monthExpenses.forEach(t => {
       const cat = t.categories?.name || 'Other'
       catSpend[cat] = (catSpend[cat] || 0) + Number(t.amount)
     })
     return Object.entries(catSpend).map(([name, value]) => ({ name, value }))
-  }, [monthTxs])
+  }, [monthExpenses])
 
-  // 6-month line chart
   const lineData = useMemo(() => {
     const data = []
     for (let i = 5; i >= 0; i--) {
@@ -91,7 +82,6 @@ export default function Reports() {
     if (!reportRef.current || exporting) return
     setExporting(true)
     try {
-      // Dynamic import slashes initial Reports bundle by ~300 kB
       const [{ default: html2canvas }, { default: jsPDF }] = await Promise.all([
         import('html2canvas'),
         import('jspdf'),
@@ -138,22 +128,21 @@ export default function Reports() {
   }
 
   const budget = Number(profile?.monthly_budget || 0)
-  const currentSpentByMethod = useMemo(() => getSpentByMethod(currentMonthTxs), [currentMonthTxs])
-  const cashLeft = Number(profile?.cash_balance || 0) - currentSpentByMethod.cash
-  const upiLeft  = Number(profile?.upi_balance  || 0) - currentSpentByMethod.upi
-  const cardLeft = Number(profile?.card_balance || 0) - currentSpentByMethod.card
-  // Live remaining money across all wallets
-  const netWorth = Math.max(0, cashLeft) + Math.max(0, upiLeft) + Math.max(0, cardLeft)
+  // Live wallet balances already reflect historical income, expenses, and transfers
+  const netWorth =
+    Number(profile?.cash_balance || 0) +
+    Number(profile?.upi_balance || 0) +
+    Number(profile?.card_balance || 0)
   const budgetLeft = budget - stats.totalSpent
 
   const txCountByMethod = useMemo(() => {
     const c = { cash: 0, upi: 0, card: 0 }
-    monthTxs.forEach(t => {
+    monthExpenses.forEach(t => {
       const m = t.payment_method || 'upi'
       c[m] = (c[m] || 0) + 1
     })
     return c
-  }, [monthTxs])
+  }, [monthExpenses])
 
   return (
     <div className="page">
@@ -186,7 +175,7 @@ export default function Reports() {
           {/* Summary cards */}
           <div className="grid grid-cols-2 gap-3 mb-3">
             {[
-              { label: 'Total Spent', val: stats.totalSpent, color: '#F97316', icon: <IndianRupee size={26} strokeWidth={2.5} color="#F97316" /> },
+              { label: 'Total Spent', val: stats.totalSpent, color: '#F97316', icon: <IndianRupee size={26} strokeWidth={2.5} color="#F97316" />, sub: stats.totalIncome > 0 ? `+₹${stats.totalIncome.toLocaleString('en-IN')} income` : undefined },
               { label: 'Necessary', val: stats.necessary, color: '#22C55E', icon: <ShieldCheck size={26} strokeWidth={2.5} color="#22C55E" /> },
               { label: 'Unnecessary', val: stats.unnecessary, color: '#EF4444', icon: <Flame size={26} strokeWidth={2.5} color="#EF4444" /> },
               {
@@ -216,7 +205,7 @@ export default function Reports() {
               <div className="text-2xl font-bold" style={{ color: '#A855F7' }}>
                 ₹{netWorth.toLocaleString('en-IN')}
               </div>
-              <div className="text-[11px] mt-1" style={{ color: 'var(--sub)' }}>Live balance across Cash, UPI &amp; Card</div>
+              <div className="text-[11px] mt-1" style={{ color: 'var(--sub)' }}>Live historical balance across Cash, UPI &amp; Card</div>
             </div>
             <div className="icon-box" style={{ background: 'var(--card)' }}>
               <Landmark size={28} strokeWidth={2} color="#A855F7" />
@@ -272,17 +261,17 @@ export default function Reports() {
             </ResponsiveContainer>
           </div>
 
-          {/* Transaction count */}
+          {/* Expense count */}
           <div className="neu-card p-4 mb-4">
             <div className="flex justify-between items-center mb-3">
               <div>
-                <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>Transactions</div>
+                <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>Expense Transactions</div>
                 <div className="text-xs" style={{ color: 'var(--sub)' }}>{MONTHS[viewMonth]} {viewYear}</div>
               </div>
-              <div className="text-2xl font-bold" style={{ color: '#F97316' }}>{monthTxs.length}</div>
+              <div className="text-2xl font-bold" style={{ color: '#F97316' }}>{monthExpenses.length}</div>
             </div>
 
-            {monthTxs.length > 0 && (
+            {monthExpenses.length > 0 && (
               <div className="flex items-center justify-between border-t pt-3" style={{ borderColor: 'var(--shadow-dark)' }}>
                 <div className="flex-1 text-center flex flex-col items-center">
                   <div className="mb-1.5"><Banknote size={32} strokeWidth={1.5} color="#15803d" fill="#86efac" style={{ filter: 'drop-shadow(0px 4px 8px rgba(34,197,94,0.4))' }} /></div>
