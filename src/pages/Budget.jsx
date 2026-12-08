@@ -267,14 +267,7 @@ export default function Budget() {
 
   const saveProfile = async (patch) => {
     try {
-      const updated = await updateProfile(patch)
-      if (updated) {
-        setMonthlyBudget(Number(updated.monthly_budget || 0))
-        setAlertThreshold(Number(updated.alert_threshold || 80))
-        setCashBalance(Number(updated.cash_balance || 0))
-        setUpiBalance(Number(updated.upi_balance || 0))
-        setCardBalance(Number(updated.card_balance || 0))
-      }
+      await updateProfile(patch)
       toast.success('Saved ✓')
     } catch (e) {
       toast.error(e.message || 'Failed to save')
@@ -294,12 +287,14 @@ export default function Budget() {
       toast.error('Categories not loaded yet — please wait a moment')
       return
     }
+    const prevLimits = categoryLimits
+    setCategoryLimits(prev => ({ ...prev, [catName]: val }))
     try {
       await upsertBudget({ user_id: user.id, category_id: cat.id, limit_amount: val, month, year })
-      setCategoryLimits(prev => ({ ...prev, [catName]: val }))
       toast.success(`${catName} limit saved ✓`)
     } catch (e) {
-      toast.error(e.message)
+      setCategoryLimits(prevLimits)
+      toast.error(e.message || 'Failed to save category limit')
     }
   }
 

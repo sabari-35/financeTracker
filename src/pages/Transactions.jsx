@@ -293,7 +293,6 @@ export default function Transactions() {
   const [settleWallet, setSettleWallet] = useState('upi')
   const [settling, setSettling] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(null)
-  const [deleting, setDeleting] = useState(false)
   const [longPressed, setLongPressed] = useState(null)
   const [importRows, setImportRows] = useState(null)
   const [importApplyWallets, setImportApplyWallets] = useState(false)
@@ -400,17 +399,13 @@ export default function Transactions() {
   }
 
   const handleDelete = async (id) => {
-    if (deleting) return
-    setDeleting(true)
+    setLongPressed(null)
+    setDeleteConfirm(null)
     try {
       await deleteTransaction(id)
       toast.success('Entry deleted & wallet updated')
-      setLongPressed(null)
-      setDeleteConfirm(null)
     } catch (err) {
       toast.error(err.message || 'Delete failed')
-    } finally {
-      setDeleting(false)
     }
   }
 
@@ -803,16 +798,15 @@ export default function Transactions() {
               <div className="text-sm mt-1" style={{ color: 'var(--sub)' }}>Wallet balance will be adjusted automatically.</div>
             </div>
             <div className="flex gap-3">
-              <button disabled={deleting} className="neu-btn flex-1 py-3 text-sm font-medium" onClick={() => setDeleteConfirm(null)}>
+              <button className="neu-btn flex-1 py-3 text-sm font-medium" onClick={() => setDeleteConfirm(null)}>
                 Cancel
               </button>
               <button
-                disabled={deleting}
                 className="flex-1 py-3 text-sm font-semibold rounded-xl text-white"
-                style={{ background: '#EF4444', opacity: deleting ? 0.6 : 1 }}
+                style={{ background: '#EF4444' }}
                 onClick={() => handleDelete(deleteConfirm)}
               >
-                {deleting ? 'Deleting...' : 'Delete'}
+                Delete
               </button>
             </div>
           </div>

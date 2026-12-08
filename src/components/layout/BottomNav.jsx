@@ -1,6 +1,7 @@
-import React, { useState } from 'react'
+import React from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { LayoutDashboard, PlusCircle, Target, Lightbulb, BarChart3, IndianRupee } from 'lucide-react'
+import { prefetchRouteByPath } from '../../App'
 
 const TABS = [
   { path: '/', icon: LayoutDashboard, label: 'Dash' },
@@ -39,6 +40,8 @@ export default function BottomNav({ onAddClick }) {
           return (
             <button
               key={tab.path}
+              onMouseEnter={() => prefetchRouteByPath(tab.path)}
+              onTouchStart={() => prefetchRouteByPath(tab.path)}
               onClick={() => navigate(tab.path)}
               className="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl transition-all duration-200 min-w-[44px]"
               style={{ color: isActive ? '#F97316' : 'var(--sub)' }}

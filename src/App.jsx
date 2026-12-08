@@ -19,12 +19,27 @@ function lazyWithRetry(importer) {
   })
 }
 
-const Login = lazyWithRetry(() => import('./pages/Login'))
-const Budget = lazyWithRetry(() => import('./pages/Budget'))
-const Insights = lazyWithRetry(() => import('./pages/Insights'))
-const Reports = lazyWithRetry(() => import('./pages/Reports'))
-const Transactions = lazyWithRetry(() => import('./pages/Transactions'))
-const Debts = lazyWithRetry(() => import('./pages/Debts'))
+const loadLogin = () => import('./pages/Login')
+const loadBudget = () => import('./pages/Budget')
+const loadInsights = () => import('./pages/Insights')
+const loadReports = () => import('./pages/Reports')
+const loadTransactions = () => import('./pages/Transactions')
+const loadDebts = () => import('./pages/Debts')
+
+const Login = lazyWithRetry(loadLogin)
+const Budget = lazyWithRetry(loadBudget)
+const Insights = lazyWithRetry(loadInsights)
+const Reports = lazyWithRetry(loadReports)
+const Transactions = lazyWithRetry(loadTransactions)
+const Debts = lazyWithRetry(loadDebts)
+
+export const prefetchRouteByPath = (path) => {
+  if (path === '/budget') loadBudget().catch(() => {})
+  else if (path === '/insights') loadInsights().catch(() => {})
+  else if (path === '/reports') loadReports().catch(() => {})
+  else if (path === '/transactions') loadTransactions().catch(() => {})
+  else if (path === '/debts') loadDebts().catch(() => {})
+}
 
 function FullScreenLoader() {
   return (
@@ -111,6 +126,24 @@ export default function App() {
       setUnlocked(true)
     }
   }, [user?.id, profile?.pin_enabled])
+
+  // Idle-prefetch secondary routes after initial render so tab switches are 0ms instant
+  useEffect(() => {
+    if (!user || !unlocked) return
+    const runPrefetch = () => {
+      loadBudget().catch(() => {})
+      loadTransactions().catch(() => {})
+      loadInsights().catch(() => {})
+      loadReports().catch(() => {})
+      loadDebts().catch(() => {})
+    }
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(runPrefetch, { timeout: 1500 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const timer = setTimeout(runPrefetch, 400)
+    return () => clearTimeout(timer)
+  }, [user?.id, unlocked])
 
   if (loading || (user && !profile)) {
     return <FullScreenLoader />

@@ -349,6 +349,8 @@ CREATE TRIGGER trg_validate_transaction_row
 CREATE INDEX IF NOT EXISTS idx_categories_user_sort         ON public.categories(user_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_transactions_user_date         ON public.transactions(user_id, date DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_transactions_user_kind_date    ON public.transactions(user_id, entry_kind, date DESC);
+CREATE INDEX IF NOT EXISTS idx_transactions_user_exp_date     ON public.transactions(user_id, date) INCLUDE (amount) WHERE entry_kind IS NULL OR entry_kind = 'expense';
+CREATE INDEX IF NOT EXISTS idx_transactions_user_cat_exp_date ON public.transactions(user_id, category_id, date) INCLUDE (amount) WHERE entry_kind IS NULL OR entry_kind = 'expense';
 CREATE INDEX IF NOT EXISTS idx_transactions_pending_splits    ON public.transactions(user_id) WHERE is_shared = TRUE AND reimbursed = FALSE;
 CREATE INDEX IF NOT EXISTS idx_transactions_category          ON public.transactions(category_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_kind              ON public.transactions(user_id, entry_kind);

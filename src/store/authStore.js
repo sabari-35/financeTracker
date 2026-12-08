@@ -46,7 +46,11 @@ export const useAuthStore = create((set, get) => ({
         const { data: { session }, error } = await supabase.auth.getSession()
         if (!error && session?.user) {
           set({ user: session.user })
-          await get().fetchProfile(session.user)
+          // Single-roundtrip bootstrap populates both profile and all workspace collections at once
+          await useFinanceStore.getState().fetchAll(session.user.id)
+          if (!get().profile) {
+            await get().fetchProfile(session.user)
+          }
         }
       } catch (err) {
         console.error('Auth initialization failed:', err)
@@ -62,11 +66,13 @@ export const useAuthStore = create((set, get) => ({
             if (prevUserId && prevUserId !== session.user.id) {
               useFinanceStore.getState().reset()
             }
-            // Avoid redundant duplicate profile query right after getSession()
-            if (event === 'INITIAL_SESSION' && get().profile?.id === session.user.id) {
+            if ((event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') && get().profile?.id === session.user.id) {
               return
             }
-            await get().fetchProfile(session.user)
+            await useFinanceStore.getState().fetchAll(session.user.id)
+            if (!get().profile) {
+              await get().fetchProfile(session.user)
+            }
           } else {
             useFinanceStore.getState().reset()
             useThemeStore.getState().resetPreferences()
@@ -173,6 +179,13 @@ export const useAuthStore = create((set, get) => ({
       user?.email?.split('@')[0] ||
       'User'
 
+    const prevProfile = get().profile
+    if (prevProfile) {
+      const optimisticProfile = { ...prevProfile, ...cleanUpdates }
+      set({ profile: optimisticProfile })
+      useThemeStore.getState().syncFromProfile(optimisticProfile)
+    }
+
     // Use upsert so even if user_profiles row did not exist yet, saving works atomically
     const { data, error } = await supabase
       .from('user_profiles')
@@ -180,7 +193,7 @@ export const useAuthStore = create((set, get) => ({
         {
           id: user.id,
           email: user.email || null,
-          name: get().profile?.name || fallbackName,
+          name: prevProfile?.name || fallbackName,
           ...cleanUpdates,
         },
         { onConflict: 'id' }
@@ -188,7 +201,13 @@ export const useAuthStore = create((set, get) => ({
       .select()
       .single()
 
-    if (error) throw error
+    if (error) {
+      if (prevProfile) {
+        set({ profile: prevProfile })
+        useThemeStore.getState().syncFromProfile(prevProfile)
+      }
+      throw error
+    }
     if (data) {
       set({ profile: data })
       useThemeStore.getState().syncFromProfile(data)

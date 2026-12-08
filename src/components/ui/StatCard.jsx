@@ -1,6 +1,6 @@
 import React from 'react'
 
-export default function StatCard({ icon, label, value, sub, alert, color, onClick }) {
+const StatCard = React.memo(function StatCard({ icon, label, value, sub, alert, color, onClick }) {
   return (
     <div
       className="neu-card p-4 cursor-pointer hover:scale-[1.02] transition-transform duration-200 relative"
@@ -19,4 +19,6 @@ export default function StatCard({ icon, label, value, sub, alert, color, onClic
       {sub && <div className="text-[11px] mt-1" style={{ color: 'var(--sub)' }}>{sub}</div>}
     </div>
   )
-}
+})
+
+export default StatCard
