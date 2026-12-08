@@ -2120,6 +2120,81 @@ $$;
 REVOKE ALL ON FUNCTION public.get_workspace_snapshot(DATE) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_workspace_snapshot(DATE) TO authenticated;
 
+-- ============================================================
+-- RPC 13: delete_entire_account_data (Single-action full wipe / optional account deletion)
+-- ============================================================
+CREATE OR REPLACE FUNCTION public.delete_entire_account_data(
+  p_delete_auth_user BOOLEAN DEFAULT FALSE
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_user_id UUID := auth.uid();
+  v_profile public.user_profiles%ROWTYPE;
+  v_categories JSONB;
+BEGIN
+  IF v_user_id IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  DELETE FROM public.transactions    WHERE user_id = v_user_id;
+  DELETE FROM public.budgets         WHERE user_id = v_user_id;
+  DELETE FROM public.savings_goals   WHERE user_id = v_user_id;
+  DELETE FROM public.recurring_rules WHERE user_id = v_user_id;
+  DELETE FROM public.debts           WHERE user_id = v_user_id;
+  DELETE FROM public.categories      WHERE user_id = v_user_id;
+  DELETE FROM public.email_logs      WHERE user_id = v_user_id;
+  DELETE FROM public.user_security   WHERE user_id = v_user_id;
+
+  IF COALESCE(p_delete_auth_user, FALSE) THEN
+    DELETE FROM public.user_profiles WHERE id = v_user_id;
+    DELETE FROM auth.users WHERE id = v_user_id;
+    RETURN jsonb_build_object(
+      'wiped', TRUE,
+      'account_deleted', TRUE,
+      'profile', NULL,
+      'categories', '[]'::jsonb
+    );
+  END IF;
+
+  PERFORM set_config('app.pin_rpc', '1', true);
+  INSERT INTO public.user_profiles (id) VALUES (v_user_id) ON CONFLICT (id) DO NOTHING;
+
+  UPDATE public.user_profiles
+  SET
+    monthly_budget = 0,
+    alert_threshold = 80,
+    cash_balance = 0,
+    upi_balance = 0,
+    card_balance = 0,
+    email_alerts_enabled = TRUE,
+    daily_digest_enabled = TRUE,
+    dark_mode = FALSE,
+    privacy_mode = FALSE,
+    pin_enabled = FALSE
+  WHERE id = v_user_id
+  RETURNING * INTO v_profile;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.sort_order, c.name), '[]'::jsonb)
+  INTO v_categories
+  FROM public.categories c
+  WHERE c.user_id IS NULL;
+
+  RETURN jsonb_build_object(
+    'wiped', TRUE,
+    'account_deleted', FALSE,
+    'profile', to_jsonb(v_profile),
+    'categories', v_categories
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_entire_account_data(BOOLEAN) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.delete_entire_account_data(BOOLEAN) TO authenticated;
+
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
 
 -- Backfill user_profiles for existing auth users

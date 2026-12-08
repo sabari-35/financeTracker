@@ -178,6 +178,8 @@ export default function Budget() {
   const createCustomCategory = useFinanceStore(state => state.createCustomCategory)
   const deleteCustomCategory = useFinanceStore(state => state.deleteCustomCategory)
   const reconcileWalletsFromLedger = useFinanceStore(state => state.reconcileWalletsFromLedger)
+  const deleteEntireAccountData = useFinanceStore(state => state.deleteEntireAccountData)
+  const signOut = useAuthStore(state => state.signOut)
 
   const [quickAddKind, setQuickAddKind] = useState(null) // null | 'expense' | 'income' | 'transfer'
 
@@ -214,6 +216,9 @@ export default function Budget() {
   const [actionSheet, setActionSheet] = useState(null)
   const [transferring, setTransferring] = useState(false)
   const [reconciling, setReconciling] = useState(false)
+  const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false)
+  const [deleteAuthToo, setDeleteAuthToo] = useState(false)
+  const [wipingAccount, setWipingAccount] = useState(false)
 
   const now   = new Date()
   const month = now.getMonth() + 1
@@ -971,6 +976,32 @@ export default function Budget() {
             />
           ))}
         </div>
+
+        {/* ── Danger Zone: Delete Entire Account Data ───── */}
+        <div className="neu-card p-4 mb-8" style={{ borderLeft: '4px solid #EF4444' }}>
+          <div className="flex items-start gap-3 mb-3">
+            <div className="icon-box flex-shrink-0" style={{ background: '#FEE2E2', color: '#DC2626' }}>
+              <Trash2 size={18} />
+            </div>
+            <div>
+              <div className="text-sm font-bold" style={{ color: '#EF4444' }}>Danger Zone</div>
+              <div className="text-[11px] leading-relaxed" style={{ color: 'var(--sub)' }}>
+                Erase all transactions, wallets, budgets, savings goals, recurring rules, IOUs, custom categories, and email logs in one click.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteAuthToo(false)
+              setShowDeleteAccountModal(true)
+            }}
+            className="w-full py-3 rounded-xl text-xs font-bold text-white flex items-center justify-center gap-2 transition-transform active:scale-95"
+            style={{ background: '#EF4444' }}
+          >
+            <Trash2 size={14} /> Delete Entire Account Data
+          </button>
+        </div>
       </div>
 
       <BottomNav onAddClick={() => setQuickAddKind('expense')} />
@@ -999,6 +1030,77 @@ export default function Budget() {
         monthlyBudget={monthlyBudget}
         totalSpent={totalSpentMonth}
       />
+
+      {showDeleteAccountModal && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !wipingAccount && setShowDeleteAccountModal(false)}
+        >
+          <div className="modal-panel slide-up p-6" onClick={e => e.stopPropagation()}>
+            <div className="w-10 h-1 bg-gray-300 rounded-full mx-auto mb-5 opacity-30 sm:hidden" />
+            <div className="text-center mb-4">
+              <div className="text-4xl mb-2">⚠️</div>
+              <div className="text-base font-bold" style={{ color: '#EF4444' }}>
+                Delete Entire Account Data?
+              </div>
+              <p className="text-xs mt-1.5 leading-relaxed" style={{ color: 'var(--sub)' }}>
+                This permanently deletes all transactions, wallet balances, budgets, savings goals, subscriptions, IOUs, custom categories, PIN lock, and alert logs. This action cannot be undone.
+              </p>
+            </div>
+
+            <label
+              className="flex items-center gap-2.5 p-3 rounded-xl mb-5 text-xs font-medium cursor-pointer"
+              style={{ background: 'var(--bg)', color: 'var(--text)' }}
+            >
+              <input
+                type="checkbox"
+                checked={deleteAuthToo}
+                onChange={e => setDeleteAuthToo(e.target.checked)}
+              />
+              Also permanently delete my login account &amp; sign me out
+            </label>
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                disabled={wipingAccount}
+                onClick={() => setShowDeleteAccountModal(false)}
+                className="neu-btn flex-1 py-3 text-sm font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={wipingAccount}
+                onClick={async () => {
+                  setWipingAccount(true)
+                  try {
+                    const res = await deleteEntireAccountData({ deleteAuthUser: deleteAuthToo })
+                    setShowDeleteAccountModal(false)
+                    if (res?.accountDeleted) {
+                      toast.success('Account & all data permanently deleted')
+                      await signOut()
+                      navigate('/login', { replace: true })
+                    } else {
+                      setCategoryLimits({})
+                      setPinEnabled(false)
+                      toast.success('All account data erased ✓')
+                    }
+                  } catch (e) {
+                    toast.error(e.message || 'Could not delete account data')
+                  } finally {
+                    setWipingAccount(false)
+                  }
+                }}
+                className="flex-1 py-3 rounded-xl text-sm font-bold text-white"
+                style={{ background: '#EF4444', opacity: wipingAccount ? 0.6 : 1 }}
+              >
+                {wipingAccount ? 'Deleting...' : 'Delete Everything'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

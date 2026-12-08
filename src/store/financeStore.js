@@ -845,4 +845,40 @@ export const useFinanceStore = create((set, get) => ({
     }
     return data
   },
+
+  deleteEntireAccountData: async ({ deleteAuthUser = false } = {}) => {
+    const currentUser = authGetters.getUser()
+    if (!currentUser?.id) throw new Error('Not authenticated')
+
+    const { data, error } = await supabase.rpc('delete_entire_account_data', {
+      p_delete_auth_user: Boolean(deleteAuthUser),
+    })
+    if (error) throw error
+
+    recurringCheckedForUser = null
+    digestCheckedForUser = null
+
+    if (data?.account_deleted) {
+      get().reset()
+      return { accountDeleted: true }
+    }
+
+    if (data?.profile) syncProfile(data.profile)
+    const defaultCats = Array.isArray(data?.categories) && data.categories.length > 0
+      ? data.categories
+      : CATEGORIES
+
+    set({
+      transactions: [],
+      categories: defaultCats,
+      budgets: [],
+      savingsGoals: [],
+      recurringRules: [],
+      debts: [],
+      loadedUserId: currentUser.id,
+      lastFetchedAt: Date.now(),
+      error: null,
+    })
+    return { accountDeleted: false }
+  },
 }))
