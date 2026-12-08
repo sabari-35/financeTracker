@@ -1,6 +1,9 @@
 import React from 'react'
+import { useThemeStore } from '../../store/themeStore'
 
 export default function BudgetHealthBar({ spent, budget, threshold = 80 }) {
+  const privacyMode = useThemeStore(state => state.privacyMode)
+  const fmt = (v) => (privacyMode ? '₹••••' : `₹${Number(v || 0).toLocaleString('en-IN')}`)
   const safeThreshold = Math.min(95, Math.max(50, Number(threshold) || 80))
   const warnStart = Math.max(40, safeThreshold - 20)
   const pct = budget > 0 ? Math.min(100, Math.round((spent / budget) * 100)) : 0
@@ -40,8 +43,8 @@ export default function BudgetHealthBar({ spent, budget, threshold = 80 }) {
         />
       </div>
       <div className="flex justify-between mt-2 text-[11px]" style={{ color: 'var(--sub)' }}>
-        <span>₹{spent.toLocaleString('en-IN')} spent</span>
-        <span>₹{budget.toLocaleString('en-IN')} limit</span>
+        <span>{fmt(spent)} spent</span>
+        <span>{fmt(budget)} limit</span>
       </div>
     </div>
   )

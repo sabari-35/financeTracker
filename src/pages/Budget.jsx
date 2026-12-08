@@ -1,9 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react'
-import { Pencil, Trash2, PlusCircle, Banknote, Smartphone, CreditCard, ArrowRightLeft, TrendingUp } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Pencil, Trash2, PlusCircle, Banknote, Smartphone, CreditCard, ArrowRightLeft, TrendingUp, Lock, HandCoins, Mail, Send, RefreshCw, AlertTriangle } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
-import { isInMonthYear, getSpentByMethod, getIncomeByMethod, formatLocalDate } from '../lib/dateUtils'
+import { useThemeStore } from '../store/themeStore'
+import { isInMonthYear, getSpentByMethod, getWalletLedgerStats, formatLocalDate } from '../lib/dateUtils'
+import { hasPinEnabled, setUserPin, clearUserPin } from '../lib/pinLock'
+import { sendDailySpendingReport, evaluateAndSendBudgetAlerts, isBrevoConfigured } from '../lib/emailService'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import QuickAddModal from '../components/QuickAdd/QuickAddModal'
@@ -41,7 +45,7 @@ function EditBtn({ onClick }) {
   )
 }
 
-function StatCard({ icon, iconBg, label, value, sub, color, onEdit }) {
+function StatCard({ icon, iconBg, label, value, sub, color, privacyMode, onEdit }) {
   return (
     <div className="neu-card p-4 relative">
       <EditBtn onClick={onEdit} />
@@ -50,14 +54,14 @@ function StatCard({ icon, iconBg, label, value, sub, color, onEdit }) {
       </div>
       <div className="text-xs font-medium mb-1" style={{ color: 'var(--sub)' }}>{label}</div>
       <div className="text-2xl font-bold" style={{ color: color || 'var(--text)' }}>
-        ₹{Number(value).toLocaleString('en-IN')}
+        {privacyMode ? '₹••••' : `₹${Number(value).toLocaleString('en-IN')}`}
       </div>
       {sub && <div className="text-[11px] mt-1" style={{ color: 'var(--sub)' }}>{sub}</div>}
     </div>
   )
 }
 
-function WalletCard({ wallet, balance, spent, income, onEdit }) {
+function WalletCard({ wallet, balance, spent, income, privacyMode, onEdit }) {
   const totalVolume = balance + spent
   const pct      = totalVolume > 0 ? Math.min(100, (spent / totalVolume) * 100) : 0
   const barColor = pct < 60 ? wallet.color : pct < 85 ? '#F59E0B' : '#EF4444'
@@ -72,17 +76,17 @@ function WalletCard({ wallet, balance, spent, income, onEdit }) {
       <div className="text-[11px] font-medium mb-1" style={{ color: 'var(--sub)' }}>{wallet.label}</div>
 
       <div className="text-lg font-bold leading-tight" style={{ color: wallet.color }}>
-        ₹{Number(balance).toLocaleString('en-IN')}
+        {privacyMode ? '₹••••' : `₹${Number(balance).toLocaleString('en-IN')}`}
       </div>
 
       <div className="mt-1.5 flex flex-col gap-0.5">
         {income > 0 && (
           <div className="text-[9px] font-medium whitespace-nowrap" style={{ color: '#22C55E' }}>
-            +₹{income.toLocaleString('en-IN')} in
+            {privacyMode ? '+₹•••• in' : `+₹${income.toLocaleString('en-IN')} in`}
           </div>
         )}
         <div className="text-[9px] font-medium whitespace-nowrap" style={{ color: '#EF4444' }}>
-          −₹{spent.toLocaleString('en-IN')} spent
+          {privacyMode ? '−₹•••• spent' : `−₹${spent.toLocaleString('en-IN')} spent`}
         </div>
       </div>
 
@@ -96,7 +100,7 @@ function WalletCard({ wallet, balance, spent, income, onEdit }) {
   )
 }
 
-function CategoryCard({ cat, spent, limit, isCustom, onEdit, onDelete }) {
+function CategoryCard({ cat, spent, limit, isCustom, privacyMode, onEdit, onDelete }) {
   const pct   = limit > 0 ? Math.min(100, Math.round((spent / limit) * 100)) : 0
   const color = pct < 60 ? '#22C55E' : pct < 85 ? '#F59E0B' : '#EF4444'
 
@@ -124,16 +128,16 @@ function CategoryCard({ cat, spent, limit, isCustom, onEdit, onDelete }) {
       <div className="icon-box mb-3" style={{ fontSize: '1.2rem', background: `${cat.color}18` }}>
         {cat.icon}
       </div>
-      <div className="text-xs font-medium mb-1 truncate pr-6" style={{ color: 'var(--sub)' }}>
+      <div className={`text-xs font-medium mb-1 truncate ${isCustom ? 'pr-16' : 'pr-10'}`} style={{ color: 'var(--sub)' }}>
         {cat.name}
       </div>
       <div className="text-xl font-bold" style={{ color: limit > 0 ? 'var(--text)' : 'var(--sub)' }}>
-        {limit > 0 ? `₹${Number(limit).toLocaleString('en-IN')}` : 'No limit'}
+        {limit > 0 ? (privacyMode ? '₹••••' : `₹${Number(limit).toLocaleString('en-IN')}`) : 'No limit'}
       </div>
 
       <div className="flex items-center gap-1.5 mt-1">
         <span className="text-[11px]" style={{ color: 'var(--sub)' }}>
-          Spent ₹{spent.toLocaleString('en-IN')}
+          {privacyMode ? 'Spent ₹••••' : `Spent ₹${spent.toLocaleString('en-IN')}`}
         </span>
         {pct > 0 && (
           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full"
@@ -154,10 +158,12 @@ function CategoryCard({ cat, spent, limit, isCustom, onEdit, onDelete }) {
 }
 
 export default function Budget() {
+  const navigate = useNavigate()
   const user = useAuthStore(state => state.user)
   const profile = useAuthStore(state => state.profile)
   const updateProfile = useAuthStore(state => state.updateProfile)
   const setProfile = useAuthStore(state => state.setProfile)
+  const privacyMode = useThemeStore(state => state.privacyMode)
 
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const categories = useFinanceStore(state => state.categories)
@@ -171,6 +177,7 @@ export default function Budget() {
   const transferSavingsGoal = useFinanceStore(state => state.transferSavingsGoal)
   const createCustomCategory = useFinanceStore(state => state.createCustomCategory)
   const deleteCustomCategory = useFinanceStore(state => state.deleteCustomCategory)
+  const reconcileWalletsFromLedger = useFinanceStore(state => state.reconcileWalletsFromLedger)
 
   const [quickAddKind, setQuickAddKind] = useState(null) // null | 'expense' | 'income' | 'transfer'
 
@@ -190,12 +197,23 @@ export default function Budget() {
   const [newCat, setNewCat] = useState({ name: '', icon: '🏷️', default_type: 'necessary', color: '#F97316' })
   const [catSaving, setCatSaving] = useState(false)
 
+  /* 4-digit App PIN Lock (stored & verified on server DB) */
+  const [pinEnabled, setPinEnabled] = useState(() => hasPinEnabled(profile))
+  const [pinDraft, setPinDraft] = useState('')
+  const [showPinSetup, setShowPinSetup] = useState(false)
+
+  /* Email Alerts & Daily Digest */
+  const [emailAlertsOn, setEmailAlertsOn] = useState(true)
+  const [dailyDigestOn, setDailyDigestOn] = useState(true)
+  const [sendingEmail, setSendingEmail] = useState(false)
+
   const [sheet, setSheet] = useState(null)
   const openSheet = (config) => setSheet(config)
   const closeSheet = () => setSheet(null)
 
   const [actionSheet, setActionSheet] = useState(null)
   const [transferring, setTransferring] = useState(false)
+  const [reconciling, setReconciling] = useState(false)
 
   const now   = new Date()
   const month = now.getMonth() + 1
@@ -207,7 +225,7 @@ export default function Budget() {
   )
 
   const spentByMethod  = useMemo(() => getSpentByMethod(monthTxs), [monthTxs])
-  const incomeByMethod = useMemo(() => getIncomeByMethod(monthTxs), [monthTxs])
+  const walletStats    = useMemo(() => getWalletLedgerStats(transactions, profile), [transactions, profile])
 
   const spentByCat = useMemo(() => {
     const spent = {}
@@ -222,6 +240,7 @@ export default function Budget() {
   const dbCats = categories.length ? categories : CATEGORIES
 
   useEffect(() => { if (user?.id) fetchAll(user.id) }, [user?.id, fetchAll])
+  useEffect(() => { setPinEnabled(hasPinEnabled(profile)) }, [profile?.pin_enabled])
   useEffect(() => {
     if (!profile) return
     setMonthlyBudget(Number(profile.monthly_budget  || 0))
@@ -229,6 +248,8 @@ export default function Budget() {
     setCashBalance(Number(profile.cash_balance      || 0))
     setUpiBalance(Number(profile.upi_balance        || 0))
     setCardBalance(Number(profile.card_balance      || 0))
+    setEmailAlertsOn(profile.email_alerts_enabled !== false)
+    setDailyDigestOn(profile.daily_digest_enabled !== false)
   }, [profile])
   useEffect(() => {
     const limits = {}
@@ -257,6 +278,8 @@ export default function Budget() {
       setCashBalance(Number(profile?.cash_balance || 0))
       setUpiBalance(Number(profile?.upi_balance || 0))
       setCardBalance(Number(profile?.card_balance || 0))
+      setEmailAlertsOn(profile?.email_alerts_enabled !== false)
+      setDailyDigestOn(profile?.daily_digest_enabled !== false)
     }
   }
 
@@ -278,6 +301,25 @@ export default function Budget() {
   // Live historical balance total across all 3 wallets
   const totalAvailable = cashBalance + upiBalance + cardBalance
   const totalSpentMonth = spentByMethod.cash + spentByMethod.upi + spentByMethod.card
+  const totalUnapplied = walletStats.cash.unappliedCount + walletStats.upi.unappliedCount + walletStats.card.unappliedCount
+  const hasWalletDrift =
+    Math.abs(walletStats.cash.diff) >= 1 ||
+    Math.abs(walletStats.upi.diff) >= 1 ||
+    Math.abs(walletStats.card.diff) >= 1 ||
+    totalUnapplied > 0
+
+  const handleReconcile = async () => {
+    if (reconciling) return
+    setReconciling(true)
+    try {
+      await reconcileWalletsFromLedger()
+      toast.success('Wallets synced with all transactions ✓')
+    } catch (e) {
+      toast.error(e.message || 'Could not sync wallets')
+    } finally {
+      setReconciling(false)
+    }
+  }
 
   /* Atomic Server-Validated Savings Action Handler */
   const handleSavingsAction = async (goalId, amount, type, walletKey) => {
@@ -337,18 +379,20 @@ export default function Budget() {
         <div className="grid grid-cols-3 gap-3 mb-3">
           {WALLETS.map(w => {
             const bal = w.key === 'cash_balance' ? cashBalance : w.key === 'upi_balance' ? upiBalance : cardBalance
+            const ws = walletStats[w.payKey]
             return (
               <WalletCard
                 key={w.key}
                 wallet={w}
                 balance={bal}
-                spent={spentByMethod[w.payKey] || 0}
-                income={incomeByMethod[w.payKey] || 0}
+                spent={ws?.totalOut || 0}
+                income={ws?.totalIn || 0}
+                privacyMode={privacyMode}
                 onEdit={() => openSheet({
                   title:   `Adjust ${w.label} Balance`,
                   label:   `${w.label} Current Balance (₹)`,
                   current: bal,
-                  hint:    `Expenses & income adjust this automatically. Edit manually only to reconcile.`,
+                  hint:    `Ledger net: ₹${(ws?.ledgerNet ?? 0).toLocaleString('en-IN')}. Edit manually only to reconcile.`,
                   onConfirm: v => saveProfile({ [w.key]: v }),
                 })}
               />
@@ -360,25 +404,263 @@ export default function Budget() {
         <div className="neu-card p-3 mb-3 flex justify-between items-center">
           <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Total Wallet Balance</span>
           <span className="text-lg font-bold" style={{ color: '#F97316' }}>
-            ₹{totalAvailable.toLocaleString('en-IN')}
+            {privacyMode ? '₹••••' : `₹${totalAvailable.toLocaleString('en-IN')}`}
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 mb-5">
+        {hasWalletDrift && (
+          <div className="neu-card p-3.5 mb-3" style={{ borderLeft: '4px solid #F59E0B' }}>
+            <div className="flex items-start justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle size={16} style={{ color: '#F59E0B' }} className="flex-shrink-0" />
+                <div>
+                  <div className="text-xs font-bold" style={{ color: 'var(--text)' }}>
+                    Wallet vs. Ledger Difference Detected
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--sub)' }}>
+                    {totalUnapplied > 0
+                      ? `${totalUnapplied} historical entry reference(s) weren't applied to wallets.`
+                      : 'Stored balance differs from total Income + Transfers − Expenses.'}
+                  </div>
+                </div>
+              </div>
+            </div>
+            {!privacyMode && (
+              <div className="grid grid-cols-3 gap-2 mb-3 text-center">
+                {WALLETS.map(w => {
+                  const ws = walletStats[w.payKey]
+                  return (
+                    <div key={w.key} className="neu-card-sm p-2">
+                      <div className="text-[10px] font-bold" style={{ color: 'var(--sub)' }}>{w.label} Ledger</div>
+                      <div className="text-xs font-bold mt-0.5" style={{ color: ws.ledgerNet >= 0 ? w.color : '#EF4444' }}>
+                        {ws.ledgerNet < 0 ? '-' : ''}₹{Math.abs(ws.ledgerNet).toLocaleString('en-IN')}
+                      </div>
+                      <div className="text-[9px]" style={{ color: Math.abs(ws.diff) >= 1 ? '#D97706' : '#22C55E' }}>
+                        {Math.abs(ws.diff) < 1 ? 'Matched ✓' : `${ws.diff > 0 ? '+' : ''}₹${ws.diff.toLocaleString('en-IN')} diff`}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={reconciling}
+              onClick={handleReconcile}
+              className="neu-btn w-full py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+              style={{ color: '#F97316', opacity: reconciling ? 0.6 : 1 }}
+            >
+              <RefreshCw size={13} className={reconciling ? 'animate-spin' : ''} />
+              {reconciling ? 'Syncing Wallets...' : 'Sync Wallets to All Transactions'}
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-2 mb-5">
           <button
             onClick={() => setQuickAddKind('income')}
-            className="neu-btn py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+            className="neu-btn py-2.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
             style={{ color: '#22C55E' }}
           >
-            <TrendingUp size={15} /> Record Income
+            <TrendingUp size={14} /> Income +
           </button>
           <button
             onClick={() => setQuickAddKind('transfer')}
-            className="neu-btn py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
+            className="neu-btn py-2.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
             style={{ color: '#3B82F6' }}
           >
-            <ArrowRightLeft size={15} /> Wallet Transfer
+            <ArrowRightLeft size={14} /> Transfer
           </button>
+          <button
+            onClick={() => navigate('/debts')}
+            className="neu-btn py-2.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
+            style={{ color: '#A855F7' }}
+          >
+            <HandCoins size={14} /> IOUs
+          </button>
+        </div>
+
+        {/* ── Security: 4-Digit App PIN Lock ────────────── */}
+        <div className="neu-card p-4 mb-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="icon-box" style={{ background: '#FFF0E6', color: '#F97316' }}>
+                <Lock size={18} />
+              </div>
+              <div>
+                <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>App PIN Lock</div>
+                <div className="text-[11px]" style={{ color: 'var(--sub)' }}>
+                  {pinEnabled ? '4-digit SHA-256 PIN active' : 'Protect app on launch'}
+                </div>
+              </div>
+            </div>
+            {pinEnabled ? (
+              <button
+                onClick={async () => {
+                  try {
+                    const updatedProf = await clearUserPin()
+                    if (updatedProf) setProfile(updatedProf)
+                    setPinEnabled(false)
+                    toast.success('PIN lock removed')
+                  } catch (err) {
+                    toast.error(err.message || 'Could not disable PIN')
+                  }
+                }}
+                className="neu-btn px-3 py-1.5 text-xs font-bold"
+                style={{ color: '#EF4444' }}
+              >
+                Disable
+              </button>
+            ) : (
+              <button
+                onClick={() => setShowPinSetup(s => !s)}
+                className="neu-btn px-3 py-1.5 text-xs font-bold"
+                style={{ color: '#F97316' }}
+              >
+                {showPinSetup ? 'Cancel' : 'Set PIN'}
+              </button>
+            )}
+          </div>
+          {showPinSetup && !pinEnabled && (
+            <div className="flex gap-2 mt-3">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                className="neu-input text-sm font-bold tracking-widest py-2 flex-1"
+                placeholder="4 digits"
+                value={pinDraft}
+                onChange={e => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              />
+              <button
+                className="btn-primary px-4 py-2 text-xs"
+                style={{ minHeight: 'unset' }}
+                onClick={async () => {
+                  try {
+                    const updatedProf = await setUserPin(pinDraft)
+                    if (updatedProf) setProfile(updatedProf)
+                    setPinEnabled(true)
+                    setShowPinSetup(false)
+                    setPinDraft('')
+                    toast.success('4-digit PIN enabled 🔒')
+                  } catch (err) {
+                    toast.error(err.message)
+                  }
+                }}
+              >
+                Save PIN
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* ── Email Alerts & Daily Digest (Brevo) ───────── */}
+        <div className="neu-card p-4 mb-5">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-3">
+              <div className="icon-box" style={{ background: '#EFF6FF', color: '#3B82F6' }}>
+                <Mail size={18} />
+              </div>
+              <div>
+                <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>Email Alerts &amp; Digest</div>
+                <div className="text-[11px]" style={{ color: 'var(--sub)' }}>
+                  {isBrevoConfigured()
+                    ? `Sending to ${profile?.email || user?.email}`
+                    : 'Add VITE_BREVO_API_KEY in .env'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 mb-3">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !emailAlertsOn
+                setEmailAlertsOn(next)
+                saveProfile({ email_alerts_enabled: next })
+              }}
+              className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold"
+              style={{
+                background: emailAlertsOn ? '#FFF0E6' : 'var(--card)',
+                color: emailAlertsOn ? '#F97316' : 'var(--sub)',
+                boxShadow: 'inset 2px 2px 5px var(--shadow-dark), inset -2px -2px 5px var(--shadow-light)',
+              }}
+            >
+              <span>Budget &amp; Category Limit Alerts ({alertThreshold}% / 100%)</span>
+              <span>{emailAlertsOn ? 'ON ✓' : 'OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !dailyDigestOn
+                setDailyDigestOn(next)
+                saveProfile({ daily_digest_enabled: next })
+              }}
+              className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold"
+              style={{
+                background: dailyDigestOn ? '#DCFCE7' : 'var(--card)',
+                color: dailyDigestOn ? '#16A34A' : 'var(--sub)',
+                boxShadow: 'inset 2px 2px 5px var(--shadow-dark), inset -2px -2px 5px var(--shadow-light)',
+              }}
+            >
+              <span>Daily Spending Report Digest</span>
+              <span>{dailyDigestOn ? 'ON ✓' : 'OFF'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={sendingEmail}
+              onClick={async () => {
+                setSendingEmail(true)
+                try {
+                  await sendDailySpendingReport({ user, profile, transactions, manual: true })
+                  toast.success('Daily spending report sent to your inbox! 📬')
+                } catch (err) {
+                  toast.error(err.message || 'Could not send email')
+                } finally {
+                  setSendingEmail(false)
+                }
+              }}
+              className="neu-btn py-2.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+              style={{ color: '#F97316', opacity: sendingEmail ? 0.6 : 1 }}
+            >
+              <Send size={13} /> {sendingEmail ? 'Sending...' : 'Send Daily Report'}
+            </button>
+
+            <button
+              type="button"
+              disabled={sendingEmail}
+              onClick={async () => {
+                setSendingEmail(true)
+                try {
+                  const res = await evaluateAndSendBudgetAlerts({
+                    user,
+                    profile: { ...profile, email_alerts_enabled: true },
+                    transactions,
+                    budgets,
+                    categories,
+                  })
+                  if (res?.sentTypes?.length) {
+                    toast.success(`Sent ${res.sentTypes.length} limit alert(s) 📬`)
+                  } else {
+                    toast.success('All budgets under limit (or already alerted) ✅')
+                  }
+                } catch (err) {
+                  toast.error(err.message || 'Check failed')
+                } finally {
+                  setSendingEmail(false)
+                }
+              }}
+              className="neu-btn py-2.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+              style={{ color: '#3B82F6', opacity: sendingEmail ? 0.6 : 1 }}
+            >
+              <Mail size={13} /> Check Limits Now
+            </button>
+          </div>
         </div>
 
         {/* ── Spending Controls 2-col ───────────────────── */}
@@ -390,6 +672,7 @@ export default function Budget() {
             value={monthlyBudget}
             sub="Overall cap"
             color="#F97316"
+            privacyMode={privacyMode}
             onEdit={() => openSheet({
               title:   'Edit Monthly Budget',
               label:   'Monthly Budget (₹)',
@@ -456,10 +739,10 @@ export default function Budget() {
                 </button>
               </div>
 
-              <div className="flex items-center gap-3 mb-3">
-                <div className="icon-box" style={{ fontSize: '1.2rem', background: '#FFF8DC' }}>🏆</div>
-                <div>
-                  <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>{goal.name}</div>
+              <div className="flex items-center gap-3 mb-3 pr-16">
+                <div className="icon-box flex-shrink-0" style={{ fontSize: '1.2rem', background: '#FFF8DC' }}>🏆</div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold truncate" style={{ color: 'var(--text)' }}>{goal.name}</div>
                   {goal.target_date && (
                     <div className="text-[10px]" style={{ color: 'var(--sub)' }}>
                       By {formatLocalDate(goal.target_date, { day: 'numeric', month: 'short', year: 'numeric' })}
@@ -470,9 +753,9 @@ export default function Budget() {
 
               <div className="flex justify-between items-end mb-2">
                 <div className="text-sm font-bold" style={{ color: '#F97316' }}>
-                  ₹{Number(goal.current_amount).toLocaleString('en-IN')}{' '}
+                  {privacyMode ? '₹••••' : `₹${Number(goal.current_amount).toLocaleString('en-IN')}`}{' '}
                   <span className="text-xs" style={{ color: 'var(--sub)' }}>
-                    / ₹{Number(goal.target_amount).toLocaleString('en-IN')}
+                    / {privacyMode ? '₹••••' : `₹${Number(goal.target_amount).toLocaleString('en-IN')}`}
                   </span>
                 </div>
                 <div className="text-xs font-bold" style={{ color: '#22C55E' }}>{pct.toFixed(0)}%</div>
@@ -666,6 +949,7 @@ export default function Budget() {
               spent={spentByCat[cat.name] || 0}
               limit={categoryLimits[cat.name] || 0}
               isCustom={Boolean(cat.user_id && cat.user_id === user?.id)}
+              privacyMode={privacyMode}
               onEdit={() => openSheet({
                 title:   `Edit ${cat.name} Limit`,
                 label:   `${cat.name} Monthly Limit (₹)`,
@@ -760,10 +1044,9 @@ function SavingsGoalSheet({
   }
 
   return (
-    <>
-      <div className="fixed inset-0 z-40 bg-black/40" onClick={onClose} />
-      <div className="fixed bottom-0 left-0 right-0 z-50 mx-auto max-w-[430px] rounded-t-3xl slide-up p-6" style={{ background: 'var(--bg)' }}>
-        <div className="w-10 h-1 bg-gray-300 rounded-full mx-auto mb-6 opacity-30" />
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel slide-up p-6" onClick={e => e.stopPropagation()}>
+        <div className="w-10 h-1 bg-gray-300 rounded-full mx-auto mb-6 opacity-30 sm:hidden" />
 
         <div className="text-lg font-bold mb-1" style={{ color: 'var(--text)' }}>
           {type === 'deposit' ? 'Deposit Savings' : 'Withdraw from Goal'}
@@ -842,6 +1125,6 @@ function SavingsGoalSheet({
               : '💰 Confirm Withdrawal'}
         </button>
       </div>
-    </>
+    </div>
   )
 }

@@ -13,6 +13,17 @@
     --shadow-dark: #d1d1d1;
     --shadow-light: #ffffff;
     --border: #E5E7EB;
+    --shell-max: 480px;
+  }
+  @media (min-width: 640px) {
+    :root {
+      --shell-max: 680px;
+    }
+  }
+  @media (min-width: 1024px) {
+    :root {
+      --shell-max: 760px;
+    }
   }
   .dark {
     --bg: #1A1A1A;
@@ -24,7 +35,10 @@
     --border: #374151;
   }
   * { box-sizing: border-box; }
-  html { font-family: 'Inter', sans-serif; }
+  html {
+    font-family: 'Inter', sans-serif;
+    scrollbar-gutter: stable;
+  }
   body {
     background-color: var(--bg);
     color: var(--text);
@@ -33,7 +47,7 @@
     overflow-x: hidden;
   }
   /* Scrollbar */
-  ::-webkit-scrollbar { width: 4px; }
+  ::-webkit-scrollbar { width: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: #F97316; border-radius: 4px; }
 }
@@ -110,23 +124,47 @@
   .badge-necessary { background: #DCFCE7; color: #16A34A; font-size: 0.65rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
   .badge-unnecessary { background: #FEE2E2; color: #DC2626; font-size: 0.65rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
 
-  /* ─── Page Layout ─── */
-  .page { min-height: 100vh; background: var(--bg); padding-bottom: 80px; }
-  .page-content { max-width: 430px; margin: 0 auto; padding: 0 16px; }
+  /* ─── Page Layout (Same layout across Phone & Laptop, aligned identically) ─── */
+  .page {
+    min-height: 100vh;
+    background: var(--bg);
+    padding-bottom: 100px;
+  }
+  .page-content {
+    width: 100%;
+    max-width: var(--shell-max);
+    margin: 0 auto;
+    padding: 0 16px;
+  }
+  @media (min-width: 640px) {
+    .page-content {
+      padding: 0 24px;
+    }
+  }
 
-  /* ─── Bottom Nav ─── */
+  /* ─── Bottom Nav (1:1 aligned with .page-content on both phone & laptop) ─── */
   .bottom-nav {
     position: fixed;
     bottom: 0;
-    left: 50%;
-    transform: translateX(-50%);
+    left: 0;
+    right: 0;
+    margin: 0 auto;
     width: 100%;
-    max-width: 430px;
+    max-width: var(--shell-max);
     background: var(--card);
     box-shadow: 0 -4px 20px rgba(0,0,0,0.08), 6px 0 12px var(--shadow-dark);
-    z-index: 50;
+    z-index: 40;
     border-top-left-radius: 1.5rem;
     border-top-right-radius: 1.5rem;
+  }
+  @media (min-width: 640px) {
+    .bottom-nav {
+      bottom: 12px;
+      width: calc(100% - 48px);
+      max-width: calc(var(--shell-max) - 48px);
+      border-radius: 1.5rem;
+      box-shadow: 6px 6px 16px var(--shadow-dark), -6px -6px 16px var(--shadow-light);
+    }
   }
 
   /* ─── Input ─── */
@@ -152,6 +190,38 @@
 
   /* ─── Section Title ─── */
   .section-title { font-size: 1.1rem; font-weight: 700; color: var(--text); margin-bottom: 12px; }
+
+  /* ─── Responsive Modal Sheet (Bottom sheet on phone, centered dialog on laptop) ─── */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    background: rgba(0,0,0,0.5);
+  }
+  .modal-panel {
+    width: 100%;
+    max-width: 480px;
+    border-top-left-radius: 1.5rem;
+    border-top-right-radius: 1.5rem;
+    background: var(--bg);
+    max-height: 92vh;
+    overflow-y: auto;
+    box-shadow: 0 -8px 40px rgba(0,0,0,0.22);
+  }
+  @media (min-width: 640px) {
+    .modal-backdrop {
+      align-items: center;
+      padding: 16px;
+    }
+    .modal-panel {
+      max-width: 520px;
+      border-radius: 1.5rem;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.28);
+    }
+  }
 
   /* ─── Animations ─── */
   .fade-in { animation: fadeIn 0.2s ease-out; }

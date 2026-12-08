@@ -199,3 +199,74 @@ function getMockSuggestions() {
     },
   ]
 }
+
+function buildLocalCopilotReply(question, ctx) {
+  const q = String(question || '').toLowerCase()
+  const budgetLeft = Math.max(0, (ctx.monthlyBudget || 0) - (ctx.totalSpent || 0))
+  const totalWallets = Number(ctx.totalWalletBalance || 0)
+
+  if (q.includes('afford') || q.includes('buy') || q.includes('can i')) {
+    const numMatch = q.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/)
+    const target = numMatch ? Number(numMatch[1]) : 0
+    if (target > 0) {
+      const withinWallet = target <= totalWallets
+      const withinBudget = ctx.monthlyBudget > 0 ? target <= budgetLeft : true
+      return withinWallet && withinBudget
+        ? `Yes — you have ₹${totalWallets.toLocaleString('en-IN')} across your wallets${ctx.monthlyBudget > 0 ? ` and ₹${budgetLeft.toLocaleString('en-IN')} left in this month's budget` : ''}. Just make sure it doesn't derail your savings goals.`
+        : `Careful: ₹${target.toLocaleString('en-IN')} exceeds your ${!withinWallet ? `current wallet balance (₹${totalWallets.toLocaleString('en-IN')})` : `remaining monthly budget (₹${budgetLeft.toLocaleString('en-IN')})`}. Consider splitting or waiting until next month.`
+    }
+  }
+
+  if (q.includes('save') || q.includes('goal')) {
+    const topCat = ctx.topUnnecessary?.[0]
+    return `Your Spend Score is ${ctx.score}/100 with ₹${totalWallets.toLocaleString('en-IN')} in wallets.${topCat ? ` Trimming ${topCat.category} (currently ₹${topCat.amount.toLocaleString('en-IN')} unnecessary) is your fastest way to boost savings.` : ''}`
+  }
+
+  return `This month you've spent ₹${Number(ctx.totalSpent || 0).toLocaleString('en-IN')} (Necessary: ₹${Number(ctx.necessary || 0).toLocaleString('en-IN')}, Unnecessary: ₹${Number(ctx.unnecessary || 0).toLocaleString('en-IN')}) and earned ₹${Number(ctx.totalIncome || 0).toLocaleString('en-IN')}. Daily burn rate is ₹${Number(ctx.dailyAvg || 0).toLocaleString('en-IN')}/day.`
+}
+
+/**
+ * Interactive AI Finance Copilot: answers user questions using their live financial context.
+ */
+export async function askFinanceCopilot(question, context) {
+  const cleanQ = String(question || '').trim()
+  if (!cleanQ) throw new Error('Please type a question')
+
+  const apiKey = import.meta.env.VITE_GEMINI_API_KEY
+  if (!apiKey || apiKey === 'your_gemini_api_key_here') {
+    return buildLocalCopilotReply(cleanQ, context)
+  }
+
+  const prompt = `You are a concise, practical Indian personal finance copilot (currency: ₹ INR).
+Answer the user's question in 2-4 crisp sentences using ONLY their real numbers below. Do not invent numbers.
+
+User Financial Snapshot:
+${JSON.stringify(context, null, 2)}
+
+User Question: ${cleanQ}`
+
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 250 },
+        }),
+      }
+    )
+
+    if (!response.ok) {
+      if (response.status === 429) return buildLocalCopilotReply(cleanQ, context)
+      throw new Error(`Copilot error ${response.status}`)
+    }
+
+    const data = await response.json()
+    const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim()
+    return reply || buildLocalCopilotReply(cleanQ, context)
+  } catch {
+    return buildLocalCopilotReply(cleanQ, context)
+  }
+}

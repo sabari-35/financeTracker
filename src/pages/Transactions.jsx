@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
-import { Search, Trash2, Edit3, X, Check, Calendar, Clock, CalendarDays, CalendarRange, Settings2, ChevronDown, Repeat, Download, Users, CheckCircle2 } from 'lucide-react'
+import { Search, Trash2, Edit3, X, Check, Calendar, Clock, CalendarDays, CalendarRange, Settings2, ChevronDown, Repeat, Download, Upload, Users, CheckCircle2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
+import { useThemeStore } from '../store/themeStore'
 import { parseLocalDate, formatLocalDate, buildTransactionsCsv, toLocalDateString } from '../lib/dateUtils'
+import { parseCsvStatement } from '../lib/smartParser'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import QuickAddModal from '../components/QuickAdd/QuickAddModal'
@@ -18,12 +20,19 @@ const DATE_FILTERS = [
   { id: 'Custom', label: 'Custom Days', icon: Settings2 },
 ]
 
+const INCOME_SOURCES = ['Salary', 'Refund', 'Cashback', 'Freelance', 'Bonus', 'Reimbursement', 'Other']
+
 function EditTransactionModal({ tx, categories, onClose, onSave }) {
-  const isExpense = !tx.entry_kind || tx.entry_kind === 'expense'
+  const kind = tx.entry_kind || 'expense'
+  const isExpense = kind === 'expense'
+  const isIncome = kind === 'income'
+  const isTransfer = kind === 'transfer'
   const [amount, setAmount] = useState(String(tx.amount))
   const [categoryId, setCategoryId] = useState(tx.category_id || '')
+  const [incomeSource, setIncomeSource] = useState(tx.income_source || 'Salary')
   const [type, setType] = useState(tx.type || 'necessary')
   const [paymentMethod, setPaymentMethod] = useState(tx.payment_method || 'upi')
+  const [toPaymentMethod, setToPaymentMethod] = useState(tx.to_payment_method || (tx.payment_method === 'cash' ? 'upi' : 'cash'))
   const [date, setDate] = useState(tx.date || '')
   const [merchantName, setMerchantName] = useState(tx.merchant_name || '')
   const [note, setNote] = useState(tx.note || '')
@@ -38,6 +47,7 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
     const num = Number(amount)
     if (!Number.isFinite(num) || num <= 0) return toast.error('Amount must be greater than zero')
     if (isExpense && !categoryId) return toast.error('Please choose a category')
+    if (isTransfer && paymentMethod === toPaymentMethod) return toast.error('Source and destination wallets must be different')
     if (!date) return toast.error('Please choose a date')
     if (isExpense && isShared) {
       const share = Number(reimbursableAmt)
@@ -51,8 +61,10 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
       await onSave(tx.id, {
         amount: num,
         category_id: categoryId || tx.category_id,
+        income_source: isIncome ? incomeSource : tx.income_source,
         type,
         payment_method: paymentMethod,
+        to_payment_method: isTransfer ? toPaymentMethod : null,
         date,
         merchant_name: merchantName,
         note,
@@ -71,13 +83,12 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center" style={{ background: 'rgba(0,0,0,0.5)' }} onClick={onClose}>
+    <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="w-full max-w-[430px] rounded-t-3xl slide-up p-5"
-        style={{ background: 'var(--bg)', maxHeight: '90vh', overflowY: 'auto' }}
+        className="modal-panel slide-up p-5"
         onClick={e => e.stopPropagation()}
       >
-        <div className="flex justify-center pb-2">
+        <div className="flex justify-center pb-2 sm:hidden">
           <div className="w-10 h-1 rounded-full" style={{ background: 'var(--sub)', opacity: 0.35 }} />
         </div>
         <div className="flex items-center justify-between mb-4">
@@ -115,6 +126,21 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
             </div>
           )}
 
+          {isIncome && (
+            <div>
+              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Income Source</label>
+              <select
+                className="neu-input text-sm font-semibold"
+                value={incomeSource}
+                onChange={e => setIncomeSource(e.target.value)}
+              >
+                {INCOME_SOURCES.map(src => (
+                  <option key={src} value={src}>{src}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             {isExpense && (
               <div>
@@ -125,14 +151,26 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
                 </select>
               </div>
             )}
-            <div className={isExpense ? '' : 'col-span-2'}>
-              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>Wallet</label>
+            <div className={isExpense || isTransfer ? '' : 'col-span-2'}>
+              <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>
+                {isTransfer ? 'From Wallet' : 'Wallet'}
+              </label>
               <select className="neu-input text-sm font-semibold" value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)}>
                 <option value="upi">UPI</option>
                 <option value="cash">Cash</option>
                 <option value="card">Card</option>
               </select>
             </div>
+            {isTransfer && (
+              <div>
+                <label className="text-xs font-semibold mb-1 block" style={{ color: 'var(--sub)' }}>To Wallet</label>
+                <select className="neu-input text-sm font-semibold" value={toPaymentMethod} onChange={e => setToPaymentMethod(e.target.value)}>
+                  <option value="upi">UPI</option>
+                  <option value="cash">Cash</option>
+                  <option value="card">Card</option>
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -234,12 +272,14 @@ function EditTransactionModal({ tx, categories, onClose, onSave }) {
 
 export default function Transactions() {
   const user = useAuthStore(state => state.user)
+  const privacyMode = useThemeStore(state => state.privacyMode)
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const transactions = useFinanceStore(state => state.transactions)
   const categories = useFinanceStore(state => state.categories)
   const deleteTransaction = useFinanceStore(state => state.deleteTransaction)
   const updateTransaction = useFinanceStore(state => state.updateTransaction)
   const settleReimbursement = useFinanceStore(state => state.settleReimbursement)
+  const bulkImportTransactions = useFinanceStore(state => state.bulkImportTransactions)
 
   const [showAdd, setShowAdd] = useState(false)
   const [search, setSearch] = useState('')
@@ -255,8 +295,18 @@ export default function Transactions() {
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [deleting, setDeleting] = useState(false)
   const [longPressed, setLongPressed] = useState(null)
+  const [importRows, setImportRows] = useState(null)
+  const [importApplyWallets, setImportApplyWallets] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [visibleCount, setVisibleCount] = useState(40)
 
+  const csvInputRef = useRef(null)
   const pressTimerRef = useRef(null)
+  const didLongPressRef = useRef(false)
+
+  useEffect(() => {
+    setVisibleCount(40)
+  }, [search, filter, dateFilter, customStart, customEnd])
 
   const clearPressTimer = () => {
     if (pressTimerRef.current) {
@@ -341,7 +391,9 @@ export default function Transactions() {
 
   const startLongPress = (id) => {
     clearPressTimer()
+    didLongPressRef.current = false
     pressTimerRef.current = setTimeout(() => {
+      didLongPressRef.current = true
       setLongPressed(prev => (prev === id ? null : id))
       pressTimerRef.current = null
     }, 400)
@@ -380,6 +432,33 @@ export default function Transactions() {
     toast.success(`Exported ${filtered.length} entries to CSV 📊`)
   }
 
+  const handleCsvFileSelect = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = parseCsvStatement(text, categories)
+      setImportRows(parsed)
+    } catch (err) {
+      toast.error(err.message || 'Could not parse CSV file')
+    }
+  }
+
+  const handleConfirmCsvImport = async () => {
+    if (!importRows?.length || importing) return
+    setImporting(true)
+    try {
+      const inserted = await bulkImportTransactions(importRows, importApplyWallets)
+      toast.success(`Imported ${inserted.length} transactions! 📥`)
+      setImportRows(null)
+    } catch (err) {
+      toast.error(err.message || 'CSV import failed')
+    } finally {
+      setImporting(false)
+    }
+  }
+
   const handleSettleSplit = async () => {
     if (!settleTx || settling) return
     setSettling(true)
@@ -400,13 +479,29 @@ export default function Transactions() {
         <Header />
         <div className="flex items-center justify-between mb-4">
           <div className="section-title mb-0">Transactions</div>
-          <button
-            onClick={handleExportCSV}
-            className="neu-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5"
-            style={{ color: '#F97316' }}
-          >
-            <Download size={14} /> Export CSV
-          </button>
+          <div className="flex items-center gap-2">
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={handleCsvFileSelect}
+            />
+            <button
+              onClick={() => csvInputRef.current?.click()}
+              className="neu-btn px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1"
+              style={{ color: '#3B82F6' }}
+            >
+              <Upload size={13} /> Import
+            </button>
+            <button
+              onClick={handleExportCSV}
+              className="neu-btn px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1"
+              style={{ color: '#F97316' }}
+            >
+              <Download size={13} /> CSV
+            </button>
+          </div>
         </div>
 
         {/* Search */}
@@ -491,7 +586,17 @@ export default function Transactions() {
             {filtered.length} entr{filtered.length !== 1 ? 'ies' : 'y'}
             {filter !== 'All' || search || dateFilter !== 'All Time' ? ' (filtered)' : ''}
           </span>
-          <span className="opacity-70">Tap card for actions</span>
+          {filter !== 'All' || search || dateFilter !== 'All Time' ? (
+            <button
+              onClick={() => { setFilter('All'); setSearch(''); setDateFilter('All Time'); setCustomStart(''); setCustomEnd('') }}
+              className="font-bold underline"
+              style={{ color: '#F97316' }}
+            >
+              Reset filters
+            </button>
+          ) : (
+            <span className="opacity-70">Tap card for actions</span>
+          )}
         </div>
 
         {filtered.length === 0 ? (
@@ -502,14 +607,20 @@ export default function Transactions() {
           </div>
         ) : (
           <div className="flex flex-col gap-3 mb-4">
-            {filtered.map(tx => {
+            {filtered.slice(0, visibleCount).map(tx => {
               const kind = tx.entry_kind || 'expense'
               return (
                 <div key={tx.id}>
                   <div
                     className="neu-card-sm p-3 cursor-pointer select-none transition-all duration-200"
                     style={{ borderLeft: longPressed === tx.id ? '3px solid #F97316' : '3px solid transparent' }}
-                    onClick={() => longPressed === tx.id ? setLongPressed(null) : setLongPressed(tx.id)}
+                    onClick={() => {
+                      if (didLongPressRef.current) {
+                        didLongPressRef.current = false
+                        return
+                      }
+                      setLongPressed(prev => (prev === tx.id ? null : tx.id))
+                    }}
                     onMouseDown={() => startLongPress(tx.id)}
                     onMouseUp={clearPressTimer}
                     onMouseLeave={clearPressTimer}
@@ -568,7 +679,7 @@ export default function Transactions() {
                                 : (tx.type === 'unnecessary' ? '#EF4444' : '#22C55E'),
                           }}
                         >
-                          {kind === 'income' ? '+' : kind === 'transfer' ? '' : '-'}₹{Number(tx.amount).toLocaleString('en-IN')}
+                          {privacyMode ? '₹••••' : `${kind === 'income' ? '+' : kind === 'transfer' ? '' : '-'}₹${Number(tx.amount).toLocaleString('en-IN')}`}
                         </div>
                         {kind === 'expense' ? (
                           <span className={tx.type === 'unnecessary' ? 'badge-unnecessary' : 'badge-necessary'}>
@@ -605,18 +716,16 @@ export default function Transactions() {
                           <CheckCircle2 size={14} /> Settle Split
                         </button>
                       )}
-                      {kind !== 'transfer' && (
-                        <button
-                          onClick={() => {
-                            setLongPressed(null)
-                            setEditingTx(tx)
-                          }}
-                          className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold"
-                          style={{ background: '#DBEAFE', color: '#1D4ED8' }}
-                        >
-                          <Edit3 size={14} /> Edit
-                        </button>
-                      )}
+                      <button
+                        onClick={() => {
+                          setLongPressed(null)
+                          setEditingTx(tx)
+                        }}
+                        className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold"
+                        style={{ background: '#DBEAFE', color: '#1D4ED8' }}
+                      >
+                        <Edit3 size={14} /> Edit
+                      </button>
                       <button
                         onClick={() => setDeleteConfirm(tx.id)}
                         className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold"
@@ -629,13 +738,23 @@ export default function Transactions() {
                 </div>
               )
             })}
+            {filtered.length > visibleCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleCount(c => c + 40)}
+                className="neu-btn w-full py-3 rounded-2xl text-xs font-bold"
+                style={{ color: '#F97316' }}
+              >
+                Show {Math.min(40, filtered.length - visibleCount)} more ({filtered.length - visibleCount} remaining)
+              </button>
+            )}
           </div>
         )}
       </div>
 
       {/* Settle Split Modal */}
       {settleTx && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-5" style={{ background: 'rgba(0,0,0,0.5)' }}>
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-5" style={{ background: 'rgba(0,0,0,0.5)' }}>
           <div className="neu-card p-6 w-full max-w-sm animate-scale-in">
             <div className="font-bold text-base mb-1" style={{ color: 'var(--text)' }}>Settle Shared Expense</div>
             <div className="text-xs mb-4" style={{ color: 'var(--sub)' }}>
@@ -676,7 +795,7 @@ export default function Transactions() {
 
       {/* Delete confirmation */}
       {deleteConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-5" style={{ background: 'rgba(0,0,0,0.5)' }}>
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-5" style={{ background: 'rgba(0,0,0,0.5)' }}>
           <div className="neu-card p-6 w-full max-w-sm animate-scale-in">
             <div className="text-center mb-4">
               <div className="text-4xl mb-2">🗑️</div>
@@ -710,6 +829,54 @@ export default function Transactions() {
           onClose={() => setEditingTx(null)}
           onSave={updateTransaction}
         />
+      )}
+
+      {/* CSV Bulk Import Preview Modal */}
+      {importRows && (
+        <div className="modal-backdrop" onClick={() => !importing && setImportRows(null)}>
+          <div className="modal-panel slide-up p-5" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <div className="text-base font-bold" style={{ color: 'var(--text)' }}>Import {importRows.length} CSV Entries</div>
+                <div className="text-[11px]" style={{ color: 'var(--sub)' }}>Auto-categorized from statement description</div>
+              </div>
+              <button onClick={() => setImportRows(null)} className="neu-btn w-8 h-8 flex items-center justify-center"><X size={15} /></button>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto mb-4 flex flex-col gap-2">
+              {importRows.slice(0, 30).map((r, i) => (
+                <div key={i} className="neu-card-sm p-2.5 flex items-center justify-between text-xs">
+                  <div className="min-w-0 pr-2">
+                    <div className="font-semibold truncate" style={{ color: 'var(--text)' }}>{r.note || r.category_name}</div>
+                    <div className="text-[10px]" style={{ color: 'var(--sub)' }}>{r.date} • {r.category_name} • {r.payment_method.toUpperCase()}</div>
+                  </div>
+                  <div className="font-bold flex-shrink-0" style={{ color: r.entry_kind === 'income' ? '#22C55E' : '#F97316' }}>
+                    {r.entry_kind === 'income' ? '+' : '-'}₹{r.amount.toLocaleString('en-IN')}
+                  </div>
+                </div>
+              ))}
+              {importRows.length > 30 && (
+                <div className="text-center text-[11px]" style={{ color: 'var(--sub)' }}>+ {importRows.length - 30} more rows</div>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2 text-xs mb-4 cursor-pointer" style={{ color: 'var(--sub)' }}>
+              <input
+                type="checkbox"
+                checked={importApplyWallets}
+                onChange={e => setImportApplyWallets(e.target.checked)}
+              />
+              Also adjust my live wallet balances for these historical entries
+            </label>
+
+            <div className="flex gap-3">
+              <button disabled={importing} onClick={() => setImportRows(null)} className="neu-btn flex-1 py-3 text-sm">Cancel</button>
+              <button disabled={importing} onClick={handleConfirmCsvImport} className="btn-primary flex-1 py-3 text-sm">
+                {importing ? 'Importing...' : `Import ${importRows.length}`}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

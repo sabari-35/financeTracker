@@ -1,10 +1,18 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { PieChart, Pie, Cell, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
-import { Download, ChevronLeft, ChevronRight, IndianRupee, Landmark, ShieldCheck, Flame, Banknote, Smartphone, CreditCard } from 'lucide-react'
+import { Download, ChevronLeft, ChevronRight, IndianRupee, Landmark, ShieldCheck, Flame, Banknote, Smartphone, CreditCard, Mail } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
 import { useThemeStore } from '../store/themeStore'
+import { toLocalDateString } from '../lib/dateUtils'
+import { sendDailySpendingReport } from '../lib/emailService'
+import {
+  computeMonthStats,
+  computeMonthExpenses,
+  computeDailySpendMap,
+  computeWeekdayVsWeekend,
+} from '../lib/spendCalc'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import CircularProgress from '../components/ui/CircularProgress'
@@ -18,9 +26,8 @@ export default function Reports() {
   const user = useAuthStore(state => state.user)
   const profile = useAuthStore(state => state.profile)
   const dark = useThemeStore(state => state.dark)
+  const privacyMode = useThemeStore(state => state.privacyMode)
   const fetchAll = useFinanceStore(state => state.fetchAll)
-  const getStats = useFinanceStore(state => state.getStats)
-  const getMonthExpenses = useFinanceStore(state => state.getMonthExpenses)
   const transactions = useFinanceStore(state => state.transactions)
 
   const now = new Date()
@@ -30,7 +37,9 @@ export default function Reports() {
   const [showAdd, setShowAdd] = useState(false)
   const [viewMonth, setViewMonth] = useState(currentMonthIdx)
   const [viewYear, setViewYear] = useState(currentYear)
+  const [selectedDay, setSelectedDay] = useState(null)
   const [exporting, setExporting] = useState(false)
+  const [emailing, setEmailing] = useState(false)
   const reportRef = useRef(null)
 
   const isCurrentMonth = viewYear === currentYear && viewMonth === currentMonthIdx
@@ -39,8 +48,24 @@ export default function Reports() {
     if (user?.id) fetchAll(user.id)
   }, [user?.id, fetchAll])
 
-  const stats = useMemo(() => getStats(viewMonth + 1, viewYear), [viewMonth, viewYear, transactions, getStats])
-  const monthExpenses = useMemo(() => getMonthExpenses(viewMonth + 1, viewYear), [viewMonth, viewYear, transactions, getMonthExpenses])
+  const stats = useMemo(() => computeMonthStats(transactions, viewMonth + 1, viewYear), [viewMonth, viewYear, transactions])
+  const monthExpenses = useMemo(() => computeMonthExpenses(transactions, viewMonth + 1, viewYear), [viewMonth, viewYear, transactions])
+  const dailySpendMap = useMemo(() => computeDailySpendMap(transactions, viewMonth + 1, viewYear), [viewMonth, viewYear, transactions])
+  const weekSplit = useMemo(() => computeWeekdayVsWeekend(transactions, viewMonth + 1, viewYear), [viewMonth, viewYear, transactions])
+
+  const calendarCells = useMemo(() => {
+    const firstDayDow = new Date(viewYear, viewMonth, 1).getDay()
+    const totalDays = new Date(viewYear, viewMonth + 1, 0).getDate()
+    const maxSpend = Math.max(1, ...Object.values(dailySpendMap))
+    const cells = []
+    for (let i = 0; i < firstDayDow; i++) cells.push(null)
+    for (let d = 1; d <= totalDays; d++) {
+      const dateStr = toLocalDateString(new Date(viewYear, viewMonth, d))
+      const amt = dailySpendMap[dateStr] || 0
+      cells.push({ day: d, dateStr, amt, intensity: amt > 0 ? amt / maxSpend : 0 })
+    }
+    return cells
+  }, [viewMonth, viewYear, dailySpendMap])
 
   const pieData = useMemo(() => {
     const catSpend = {}
@@ -57,7 +82,7 @@ export default function Reports() {
       let m = viewMonth + 1 - i
       let y = viewYear
       if (m <= 0) { m += 12; y -= 1 }
-      const s = getStats(m, y)
+      const s = computeMonthStats(transactions, m, y)
       data.push({
         month: MONTHS_SHORT[m - 1],
         necessary: Math.round(s.necessary),
@@ -66,14 +91,16 @@ export default function Reports() {
       })
     }
     return data
-  }, [viewMonth, viewYear, transactions, getStats])
+  }, [viewMonth, viewYear, transactions])
 
   const prevMonth = () => {
+    setSelectedDay(null)
     if (viewMonth === 0) { setViewMonth(11); setViewYear(y => y - 1) }
     else setViewMonth(m => m - 1)
   }
   const nextMonth = () => {
     if (isCurrentMonth) return
+    setSelectedDay(null)
     if (viewMonth === 11) { setViewMonth(0); setViewYear(y => y + 1) }
     else setViewMonth(m => m + 1)
   }
@@ -175,7 +202,7 @@ export default function Reports() {
           {/* Summary cards */}
           <div className="grid grid-cols-2 gap-3 mb-3">
             {[
-              { label: 'Total Spent', val: stats.totalSpent, color: '#F97316', icon: <IndianRupee size={26} strokeWidth={2.5} color="#F97316" />, sub: stats.totalIncome > 0 ? `+₹${stats.totalIncome.toLocaleString('en-IN')} income` : undefined },
+              { label: 'Total Spent', val: stats.totalSpent, color: '#F97316', icon: <IndianRupee size={26} strokeWidth={2.5} color="#F97316" />, sub: stats.totalIncome > 0 ? (privacyMode ? '+₹•••• income' : `+₹${stats.totalIncome.toLocaleString('en-IN')} income`) : undefined },
               { label: 'Necessary', val: stats.necessary, color: '#22C55E', icon: <ShieldCheck size={26} strokeWidth={2.5} color="#22C55E" /> },
               { label: 'Unnecessary', val: stats.unnecessary, color: '#EF4444', icon: <Flame size={26} strokeWidth={2.5} color="#EF4444" /> },
               {
@@ -191,7 +218,7 @@ export default function Reports() {
                 <div className="icon-box mb-3" style={{ background: 'var(--card)' }}>{s.icon}</div>
                 <div className="text-xs font-medium mb-1" style={{ color: 'var(--sub)' }}>{s.label}</div>
                 <div className="text-2xl font-bold" style={{ color: s.color }}>
-                  {s.signed ? '-' : ''}₹{Math.abs(s.val).toLocaleString('en-IN')}
+                  {privacyMode ? '₹••••' : `${s.signed ? '-' : ''}₹${Math.abs(s.val).toLocaleString('en-IN')}`}
                 </div>
                 {s.sub && <div className="text-[10px] mt-1" style={{ color: 'var(--sub)' }}>{s.sub}</div>}
               </div>
@@ -203,7 +230,7 @@ export default function Reports() {
             <div>
               <div className="text-xs font-bold mb-1" style={{ color: 'var(--sub)' }}>CURRENT WALLET NET WORTH</div>
               <div className="text-2xl font-bold" style={{ color: '#A855F7' }}>
-                ₹{netWorth.toLocaleString('en-IN')}
+                {privacyMode ? '₹••••' : `₹${netWorth.toLocaleString('en-IN')}`}
               </div>
               <div className="text-[11px] mt-1" style={{ color: 'var(--sub)' }}>Live historical balance across Cash, UPI &amp; Card</div>
             </div>
@@ -261,6 +288,71 @@ export default function Reports() {
             </ResponsiveContainer>
           </div>
 
+          {/* Daily Spending Calendar Heatmap */}
+          <div className="neu-card p-4 mb-4">
+            <div className="flex items-center justify-between mb-3">
+              <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>Daily Spend Heatmap</div>
+              {selectedDay && (
+                <div className="text-xs font-bold" style={{ color: '#F97316' }}>
+                  {selectedDay.dateStr}: {privacyMode ? '₹••••' : `₹${selectedDay.amt.toLocaleString('en-IN')}`}
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-7 gap-1.5 text-center text-[9px] mb-1.5" style={{ color: 'var(--sub)' }}>
+              {['S','M','T','W','T','F','S'].map((d, idx) => <div key={idx}>{d}</div>)}
+            </div>
+            <div className="grid grid-cols-7 gap-1.5">
+              {calendarCells.map((cell, idx) => {
+                if (!cell) return <div key={`empty-${idx}`} />
+                const bg =
+                  cell.amt <= 0
+                    ? 'var(--bg)'
+                    : cell.intensity < 0.35
+                      ? '#BBF7D0'
+                      : cell.intensity < 0.7
+                        ? '#FDE68A'
+                        : '#FCA5A5'
+                const fg = cell.amt <= 0 ? 'var(--sub)' : '#1F2937'
+                return (
+                  <button
+                    key={cell.dateStr}
+                    type="button"
+                    onClick={() => setSelectedDay(cell)}
+                    className="h-8 rounded-lg text-[10px] font-bold flex items-center justify-center transition-transform active:scale-95"
+                    style={{
+                      background: bg,
+                      color: fg,
+                      border: selectedDay?.dateStr === cell.dateStr ? '2px solid #F97316' : '1px solid transparent',
+                    }}
+                  >
+                    {cell.day}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Weekday vs Weekend Comparison */}
+          {(weekSplit.weekdayTotal > 0 || weekSplit.weekendTotal > 0) && (
+            <div className="neu-card p-4 mb-4">
+              <div className="text-sm font-bold mb-3" style={{ color: 'var(--text)' }}>Weekday vs Weekend Avg</div>
+              <div className="grid grid-cols-2 gap-3 text-center">
+                <div className="neu-card-sm p-3">
+                  <div className="text-[10px] font-semibold" style={{ color: 'var(--sub)' }}>WEEKDAY / DAY</div>
+                  <div className="text-lg font-bold mt-1" style={{ color: '#3B82F6' }}>
+                    {privacyMode ? '₹••••' : `₹${weekSplit.weekdayAvg.toLocaleString('en-IN')}`}
+                  </div>
+                </div>
+                <div className="neu-card-sm p-3">
+                  <div className="text-[10px] font-semibold" style={{ color: 'var(--sub)' }}>WEEKEND / DAY</div>
+                  <div className="text-lg font-bold mt-1" style={{ color: '#F97316' }}>
+                    {privacyMode ? '₹••••' : `₹${weekSplit.weekendAvg.toLocaleString('en-IN')}`}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Expense count */}
           <div className="neu-card p-4 mb-4">
             <div className="flex justify-between items-center mb-3">
@@ -295,11 +387,32 @@ export default function Reports() {
           </div>
         </div>
 
-        {/* Export PDF */}
-        <button className="btn-primary w-full py-4 mb-6 flex items-center justify-center gap-2" onClick={exportPDF} disabled={exporting}>
-          <Download size={18} />
-          {exporting ? 'Generating PDF...' : 'Export PDF Report'}
-        </button>
+        {/* Export PDF & Email Report */}
+        <div className="grid grid-cols-2 gap-3 mb-6">
+          <button className="btn-primary py-4 flex items-center justify-center gap-2 text-sm" onClick={exportPDF} disabled={exporting}>
+            <Download size={17} />
+            {exporting ? 'Generating...' : 'Export PDF'}
+          </button>
+          <button
+            className="neu-btn py-4 flex items-center justify-center gap-2 text-sm font-bold rounded-2xl"
+            style={{ color: '#F97316', opacity: emailing ? 0.6 : 1 }}
+            disabled={emailing}
+            onClick={async () => {
+              setEmailing(true)
+              try {
+                await sendDailySpendingReport({ user, profile, transactions, manual: true })
+                toast.success('Report emailed via Brevo! 📬')
+              } catch (err) {
+                toast.error(err.message || 'Email failed')
+              } finally {
+                setEmailing(false)
+              }
+            }}
+          >
+            <Mail size={17} />
+            {emailing ? 'Sending...' : 'Email Report'}
+          </button>
+        </div>
       </div>
 
       <BottomNav onAddClick={() => setShowAdd(true)} />

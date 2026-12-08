@@ -22,6 +22,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        cleanupOutdatedCaches: true,
+        skipWaiting: true,
+        clientsClaim: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         // Security: NEVER cache authenticated Supabase Auth or REST API responses in Service Worker
         // to prevent sensitive financial data persisting on shared devices after signOut.

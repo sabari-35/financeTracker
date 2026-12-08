@@ -49,7 +49,7 @@ export default function Login() {
         <ThemeToggle />
       </div>
 
-      <div className="w-full max-w-sm animate-slide-up">
+      <div className="w-full max-w-sm sm:max-w-md animate-slide-up">
         {/* Logo */}
         <div className="flex flex-col items-center mb-10">
           <div className="w-20 h-20 rounded-3xl neu-card flex items-center justify-center text-4xl mb-4 shadow-orange-glow">

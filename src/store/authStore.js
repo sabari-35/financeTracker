@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { supabase } from '../lib/supabase'
-import { useFinanceStore, registerProfileSync } from './financeStore'
+import { useFinanceStore, registerProfileSync, registerAuthGetters } from './financeStore'
+import { useThemeStore, registerThemePersistence } from './themeStore'
 
 const ALLOWED_PROFILE_FIELDS = [
   'name',
@@ -9,6 +10,10 @@ const ALLOWED_PROFILE_FIELDS = [
   'cash_balance',
   'upi_balance',
   'card_balance',
+  'email_alerts_enabled',
+  'daily_digest_enabled',
+  'dark_mode',
+  'privacy_mode',
 ]
 
 let authSubscription = null
@@ -29,7 +34,10 @@ export const useAuthStore = create((set, get) => ({
   profile: null,
   loading: true,
 
-  setProfile: (profile) => set({ profile }),
+  setProfile: (profile) => {
+    set({ profile })
+    if (profile) useThemeStore.getState().syncFromProfile(profile)
+  },
 
   initialize: async () => {
     if (initPromise) return initPromise
@@ -47,16 +55,21 @@ export const useAuthStore = create((set, get) => ({
       }
 
       if (!authSubscription) {
-        const { data } = supabase.auth.onAuthStateChange(async (_event, session) => {
+        const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
           if (session?.user) {
             const prevUserId = get().user?.id
             set({ user: session.user })
             if (prevUserId && prevUserId !== session.user.id) {
               useFinanceStore.getState().reset()
             }
+            // Avoid redundant duplicate profile query right after getSession()
+            if (event === 'INITIAL_SESSION' && get().profile?.id === session.user.id) {
+              return
+            }
             await get().fetchProfile(session.user)
           } else {
             useFinanceStore.getState().reset()
+            useThemeStore.getState().resetPreferences()
             set({ user: null, profile: null })
             clearSensitiveCaches()
           }
@@ -85,6 +98,7 @@ export const useAuthStore = create((set, get) => ({
 
     if (data) {
       set({ profile: data })
+      useThemeStore.getState().syncFromProfile(data)
       return data
     }
 
@@ -113,6 +127,7 @@ export const useAuthStore = create((set, get) => ({
       return null
     }
     set({ profile: created })
+    useThemeStore.getState().syncFromProfile(created)
     return created
   },
 
@@ -128,6 +143,13 @@ export const useAuthStore = create((set, get) => ({
         const trimmed = String(updates.name ?? '').trim()
         if (!trimmed) throw new Error('Name cannot be empty')
         cleanUpdates.name = trimmed
+      } else if (
+        key === 'email_alerts_enabled' ||
+        key === 'daily_digest_enabled' ||
+        key === 'dark_mode' ||
+        key === 'privacy_mode'
+      ) {
+        cleanUpdates[key] = Boolean(updates[key])
       } else if (key === 'alert_threshold') {
         const val = Math.round(Number(updates.alert_threshold))
         if (!Number.isFinite(val) || val < 50 || val > 95) {
@@ -167,7 +189,10 @@ export const useAuthStore = create((set, get) => ({
       .single()
 
     if (error) throw error
-    if (data) set({ profile: data })
+    if (data) {
+      set({ profile: data })
+      useThemeStore.getState().syncFromProfile(data)
+    }
     return data
   },
 
@@ -201,11 +226,22 @@ export const useAuthStore = create((set, get) => ({
   signOut: async () => {
     await supabase.auth.signOut()
     useFinanceStore.getState().reset()
+    useThemeStore.getState().resetPreferences()
     set({ user: null, profile: null })
     await clearSensitiveCaches()
   },
 }))
 
 registerProfileSync((profile) => {
-  if (profile) useAuthStore.setState({ profile })
+  if (profile) {
+    useAuthStore.setState({ profile })
+    useThemeStore.getState().syncFromProfile(profile)
+  }
+})
+
+registerThemePersistence((patch) => useAuthStore.getState().updateProfile(patch))
+
+registerAuthGetters({
+  getUser: () => useAuthStore.getState().user,
+  getProfile: () => useAuthStore.getState().profile,
 })

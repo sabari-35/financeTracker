@@ -1,7 +1,12 @@
 import { create } from 'zustand'
 import toast from 'react-hot-toast'
 import { supabase } from '../lib/supabase'
-import { isInMonthYear, parseLocalDate, toLocalDateString } from '../lib/dateUtils'
+import { isInMonthYear, parseLocalDate, toLocalDateString, getWalletLedgerStats } from '../lib/dateUtils'
+import {
+  evaluateAndSendBudgetAlerts,
+  sendDailySpendingReport,
+  sendRecurringReceiptEmail,
+} from '../lib/emailService'
 
 const CATEGORIES = [
   { id: null, name: 'Food', icon: '🍕', default_type: 'necessary', color: '#F97316' },
@@ -18,10 +23,16 @@ const STALE_MS = 60 * 1000
 let activeFetchPromise = null
 let activeFetchUserId = null
 let recurringCheckedForUser = null
+let digestCheckedForUser = null
 let syncProfileCallback = null
+let authGetters = { getUser: () => null, getProfile: () => null }
 
 export function registerProfileSync(fn) {
   syncProfileCallback = fn
+}
+
+export function registerAuthGetters(getters) {
+  authGetters = getters
 }
 
 function syncProfile(profile) {
@@ -45,6 +56,7 @@ export const useFinanceStore = create((set, get) => ({
   budgets: [],
   savingsGoals: [],
   recurringRules: [],
+  debts: [],
   loading: false,
   error: null,
   loadedUserId: null,
@@ -54,12 +66,14 @@ export const useFinanceStore = create((set, get) => ({
     activeFetchPromise = null
     activeFetchUserId = null
     recurringCheckedForUser = null
+    digestCheckedForUser = null
     set({
       transactions: [],
       categories: [],
       budgets: [],
       savingsGoals: [],
       recurringRules: [],
+      debts: [],
       loading: false,
       error: null,
       loadedUserId: null,
@@ -132,6 +146,132 @@ export const useFinanceStore = create((set, get) => ({
       .map(([name, count]) => ({ name, count }))
   },
 
+  /**
+   * Safe-to-Spend Daily Allowance for remaining days of current month.
+   */
+  getSafeToSpendDaily: (month, year, monthlyBudget) => {
+    const budget = Number(monthlyBudget || 0)
+    if (budget <= 0) return null
+    const { totalSpent } = get().getStats(month, year)
+    const now = new Date()
+    const daysInMonth = new Date(year, month, 0).getDate()
+    const remainingDays = Math.max(1, daysInMonth - now.getDate() + 1)
+    const remainingBudget = budget - totalSpent
+    return {
+      dailyLimit: Math.max(0, Math.round(remainingBudget / remainingDays)),
+      remainingDays,
+      remainingBudget,
+    }
+  },
+
+  /**
+   * Consecutive days (ending today/yesterday) with zero unnecessary expenses.
+   */
+  getCleanSpendStreak: () => {
+    const txs = get().transactions.filter(t => !t.entry_kind || t.entry_kind === 'expense')
+    if (txs.length === 0) return 0
+
+    const unnecessaryDays = new Set(
+      txs.filter(t => t.type === 'unnecessary').map(t => String(t.date || '').split('T')[0])
+    )
+    const earliest = txs.reduce((min, t) => {
+      const d = parseLocalDate(t.date)?.getTime()
+      return d && d < min ? d : min
+    }, Date.now())
+
+    const now = new Date()
+    let streak = 0
+    for (let i = 0; i < 60; i++) {
+      const check = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)
+      if (check.getTime() < earliest) break
+      const key = toLocalDateString(check)
+      if (unnecessaryDays.has(key)) break
+      streak++
+    }
+    return streak
+  },
+
+  /**
+   * 50/30/20 breakdown (Needs vs Wants vs Savings) against total inflow or total spend+savings.
+   */
+  get503020Breakdown: (month, year) => {
+    const { necessary, unnecessary, totalSpent, totalIncome } = get().getStats(month, year)
+    const saved = Math.max(0, totalIncome - totalSpent)
+    const base = totalIncome > 0 ? Math.max(totalIncome, totalSpent) : totalSpent
+    if (base <= 0) {
+      return { needsPct: 0, wantsPct: 0, savingsPct: 0, base: 0 }
+    }
+    return {
+      needsPct: Math.round((necessary / base) * 100),
+      wantsPct: Math.round((unnecessary / base) * 100),
+      savingsPct: totalIncome > 0 ? Math.round((saved / base) * 100) : 0,
+      base,
+      saved,
+    }
+  },
+
+  /**
+   * Map of 'YYYY-MM-DD' -> total spent for Calendar Heatmap.
+   */
+  getDailySpendMap: (month, year) => {
+    const expenses = get().getMonthExpenses(month, year)
+    const map = {}
+    for (const t of expenses) {
+      const key = String(t.date || '').split('T')[0]
+      map[key] = (map[key] || 0) + Number(t.amount || 0)
+    }
+    return map
+  },
+
+  /**
+   * Weekday vs Weekend average spend comparison.
+   */
+  getWeekdayVsWeekend: (month, year) => {
+    const expenses = get().getMonthExpenses(month, year)
+    let weekdayTotal = 0
+    let weekendTotal = 0
+    const weekdayDays = new Set()
+    const weekendDays = new Set()
+
+    for (const t of expenses) {
+      const d = parseLocalDate(t.date)
+      if (!d) continue
+      const dow = d.getDay()
+      const key = String(t.date).split('T')[0]
+      if (dow === 0 || dow === 6) {
+        weekendTotal += Number(t.amount || 0)
+        weekendDays.add(key)
+      } else {
+        weekdayTotal += Number(t.amount || 0)
+        weekdayDays.add(key)
+      }
+    }
+
+    const weekdayAvg = weekdayDays.size ? Math.round(weekdayTotal / weekdayDays.size) : 0
+    const weekendAvg = weekendDays.size ? Math.round(weekendTotal / weekendDays.size) : 0
+    return { weekdayTotal, weekendTotal, weekdayAvg, weekendAvg }
+  },
+
+  /**
+   * Financial Discipline Badges computed live from user data.
+   */
+  getAchievements: (month, year, profile) => {
+    const stats = get().getStats(month, year)
+    const streak = get().getCleanSpendStreak()
+    const budget = Number(profile?.monthly_budget || 0)
+    const goals = get().savingsGoals || []
+    const txs = get().transactions || []
+
+    return [
+      { id: 'budget', icon: '🎯', title: 'Budget Planner', unlocked: budget > 0 },
+      { id: 'under', icon: '🛡️', title: 'Under Budget', unlocked: budget > 0 && stats.totalSpent > 0 && stats.totalSpent <= budget },
+      { id: 'streak', icon: '🔥', title: '3-Day Clean Streak', unlocked: streak >= 3 },
+      { id: 'score', icon: '💎', title: '80+ Spend Score', unlocked: stats.totalSpent > 0 && stats.score >= 80 },
+      { id: 'saver', icon: '🏆', title: 'Goal Builder', unlocked: goals.some(g => Number(g.current_amount) > 0) },
+      { id: 'tracker', icon: '📊', title: '10+ Entries Logged', unlocked: txs.length >= 10 },
+    ]
+  },
+
   // ── Loaders ──────────────────────────────────────────────
   fetchAll: async (userId, { force = false } = {}) => {
     if (!userId) return
@@ -154,51 +294,133 @@ export const useFinanceStore = create((set, get) => ({
 
     activeFetchPromise = (async () => {
       try {
-        // Process due recurring subscriptions once per login session
-        if (recurringCheckedForUser !== userId) {
-          recurringCheckedForUser = userId
-          const { data: recRes, error: recErr } = await supabase.rpc('process_due_subscriptions', {
-            p_today: toLocalDateString(new Date()),
-          })
-          if (!recErr && recRes?.logged?.length > 0) {
-            if (recRes.profile) syncProfile(recRes.profile)
+        const todayStr = toLocalDateString(new Date())
+        let newlyLoggedRecurring = []
+        let rawCats = []
+        let loadedTxs = []
+        let loadedBudgets = []
+        let loadedGoals = []
+        let loadedRules = []
+        let loadedDebts = []
+
+        // Fast-path: single PostgreSQL roundtrip via get_workspace_snapshot RPC
+        const { data: snap, error: snapErr } = await supabase.rpc('get_workspace_snapshot', {
+          p_today: todayStr,
+        })
+
+        if (!snapErr && snap) {
+          if (snap.profile) syncProfile(snap.profile)
+          rawCats = snap.categories || []
+          loadedTxs = snap.transactions || []
+          loadedBudgets = snap.budgets || []
+          loadedGoals = snap.savings_goals || []
+          loadedRules = snap.recurring_rules || []
+          loadedDebts = snap.debts || []
+          newlyLoggedRecurring = snap.due_logged || []
+          if (recurringCheckedForUser !== userId && newlyLoggedRecurring.length > 0) {
+            recurringCheckedForUser = userId
             toast.success(
-              `Auto-logged ${recRes.logged.length} due subscription${recRes.logged.length > 1 ? 's' : ''} 🔄`
+              `Auto-logged ${newlyLoggedRecurring.length} due subscription${newlyLoggedRecurring.length > 1 ? 's' : ''} 🔄`
             )
+          } else {
+            recurringCheckedForUser = userId
           }
+        } else {
+          // Backward-compatible fallback if updated schema.sql RPC not yet deployed
+          if (snapErr && !(snapErr.code === 'PGRST202' || /could not find the function/i.test(snapErr.message || ''))) {
+            throw snapErr
+          }
+
+          if (recurringCheckedForUser !== userId) {
+            recurringCheckedForUser = userId
+            const { data: recRes, error: recErr } = await supabase.rpc('process_due_subscriptions', {
+              p_today: todayStr,
+            })
+            if (!recErr && recRes?.logged?.length > 0) {
+              newlyLoggedRecurring = recRes.logged
+              if (recRes.profile) syncProfile(recRes.profile)
+              toast.success(
+                `Auto-logged ${recRes.logged.length} due subscription${recRes.logged.length > 1 ? 's' : ''} 🔄`
+              )
+            }
+          }
+
+          const [txRes, catRes, budRes, goalsRes, rulesRes, debtsRes, profRes] = await Promise.all([
+            supabase
+              .from('transactions')
+              .select('*, categories(*)')
+              .eq('user_id', userId)
+              .order('date', { ascending: false })
+              .order('created_at', { ascending: false }),
+            supabase.from('categories').select('*').order('sort_order'),
+            supabase.from('budgets').select('*, categories(*)').eq('user_id', userId),
+            supabase.from('savings_goals').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
+            supabase.from('recurring_rules').select('*, categories(*)').eq('user_id', userId).order('billing_day', { ascending: true }),
+            supabase.from('debts').select('*').eq('user_id', userId).order('settled', { ascending: true }).order('created_at', { ascending: false }),
+            supabase.from('user_profiles').select('*').eq('id', userId).maybeSingle(),
+          ])
+
+          const firstErr = txRes.error || catRes.error || budRes.error || goalsRes.error
+          if (firstErr) throw firstErr
+          if (!profRes.error && profRes.data) {
+            syncProfile(profRes.data)
+          }
+
+          rawCats = catRes.data || []
+          loadedTxs = txRes.data || []
+          loadedBudgets = budRes.data || []
+          loadedGoals = goalsRes.data || []
+          loadedRules = rulesRes.data || []
+          loadedDebts = debtsRes.data || []
         }
 
-        const [txRes, catRes, budRes, goalsRes, rulesRes] = await Promise.all([
-          supabase
-            .from('transactions')
-            .select('*, categories(*)')
-            .eq('user_id', userId)
-            .order('date', { ascending: false })
-            .order('created_at', { ascending: false }),
-          supabase.from('categories').select('*').order('sort_order'),
-          supabase.from('budgets').select('*, categories(*)').eq('user_id', userId),
-          supabase.from('savings_goals').select('*').eq('user_id', userId).order('created_at', { ascending: true }),
-          supabase.from('recurring_rules').select('*, categories(*)').eq('user_id', userId).order('billing_day', { ascending: true }),
-        ])
-
-        const firstErr = txRes.error || catRes.error || budRes.error || goalsRes.error
-        if (firstErr) throw firstErr
-
-        const rawCats = catRes.data || []
         const uniqueCats = rawCats.length
           ? [...new Map(rawCats.map(c => [`${c.user_id || 'global'}:${c.name.toLowerCase()}`, c])).values()]
           : CATEGORIES
 
         set({
-          transactions: txRes.data || [],
+          transactions: loadedTxs,
           categories: uniqueCats,
-          budgets: budRes.data || [],
-          savingsGoals: goalsRes.data || [],
-          recurringRules: rulesRes.data || [],
+          budgets: loadedBudgets,
+          savingsGoals: loadedGoals,
+          recurringRules: loadedRules,
+          debts: loadedDebts,
           loadedUserId: userId,
           lastFetchedAt: Date.now(),
           error: null,
         })
+
+        // Background email notifications (non-blocking, deduplicated in DB email_logs table)
+        const currentUser = authGetters.getUser()
+        const currentProfile = authGetters.getProfile()
+        if (currentUser) {
+          if (newlyLoggedRecurring.length > 0) {
+            sendRecurringReceiptEmail({
+              user: currentUser,
+              profile: currentProfile,
+              loggedTransactions: newlyLoggedRecurring,
+            }).catch(e => console.warn('Recurring email skipped:', e.message))
+
+            evaluateAndSendBudgetAlerts({
+              user: currentUser,
+              profile: currentProfile,
+              transactions: loadedTxs,
+              budgets: loadedBudgets,
+              categories: uniqueCats,
+              latestTx: newlyLoggedRecurring[0],
+            }).catch(e => console.warn('Budget alert skipped:', e.message))
+          }
+
+          if (digestCheckedForUser !== userId) {
+            digestCheckedForUser = userId
+            sendDailySpendingReport({
+              user: currentUser,
+              profile: currentProfile,
+              transactions: loadedTxs,
+              manual: false,
+            }).catch(e => console.warn('Daily digest skipped:', e.message))
+          }
+        }
       } catch (err) {
         console.error('fetchAll failed:', err)
         set({ error: err.message || 'Failed to load financial data' })
@@ -212,7 +434,7 @@ export const useFinanceStore = create((set, get) => ({
     return activeFetchPromise
   },
 
-  // ── Ledger Mutations (Atomic DB RPCs keeping wallets in sync) ──
+  // ── Ledger Mutations ───────────────────────────────────────
   addTransaction: async (tx) => {
     const amount = Number(tx.amount)
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -264,7 +486,7 @@ export const useFinanceStore = create((set, get) => ({
     const amt = Number(updates.amount ?? existing.amount)
     if (!Number.isFinite(amt) || amt <= 0) throw new Error('Amount must be greater than zero')
 
-    const { data, error } = await supabase.rpc('update_ledger_entry', {
+    const baseParams = {
       p_tx_id: id,
       p_amount: Math.round(amt * 100) / 100,
       p_payment_method: updates.payment_method ?? existing.payment_method ?? 'upi',
@@ -277,7 +499,20 @@ export const useFinanceStore = create((set, get) => ({
       p_is_shared: 'is_shared' in updates ? Boolean(updates.is_shared) : Boolean(existing.is_shared),
       p_split_with: 'split_with' in updates ? (updates.split_with || null) : existing.split_with,
       p_reimbursable_amount: 'reimbursable_amount' in updates ? Math.max(0, Number(updates.reimbursable_amount) || 0) : Number(existing.reimbursable_amount || 0),
+    }
+
+    let { data, error } = await supabase.rpc('update_ledger_entry', {
+      ...baseParams,
+      p_income_source: 'income_source' in updates ? (updates.income_source ? String(updates.income_source).trim().slice(0, 60) : null) : existing.income_source,
+      p_to_payment_method: 'to_payment_method' in updates ? (updates.to_payment_method || null) : existing.to_payment_method,
     })
+
+    // Backward-compatible fallback if database still has the 12-arg signature
+    if (error && (error.code === 'PGRST202' || /could not find the function/i.test(error.message || ''))) {
+      const retry = await supabase.rpc('update_ledger_entry', baseParams)
+      data = retry.data
+      error = retry.error
+    }
 
     if (error) throw error
 
@@ -290,12 +525,73 @@ export const useFinanceStore = create((set, get) => ({
     return data?.transaction
   },
 
+  reconcileWalletsFromLedger: async () => {
+    const currentUser = authGetters.getUser()
+    if (!currentUser?.id) throw new Error('Not authenticated')
+
+    const { data, error } = await supabase.rpc('reconcile_wallets_from_ledger')
+    if (!error && data?.profile) {
+      syncProfile(data.profile)
+      set(state => ({
+        transactions: state.transactions.map(t => ({ ...t, wallet_applied: true })),
+      }))
+      return data
+    }
+
+    // Fallback if schema.sql RPC not yet deployed on Supabase: compute exact ledger nets and sync profile + rows
+    if (error && !(error.code === 'PGRST202' || /could not find the function/i.test(error.message || ''))) {
+      throw error
+    }
+
+    const ledger = getWalletLedgerStats(get().transactions, authGetters.getProfile())
+    const nextWallets = {
+      cash_balance: Math.max(0, ledger.cash.ledgerNet),
+      upi_balance: Math.max(0, ledger.upi.ledgerNet),
+      card_balance: Math.max(0, ledger.card.ledgerNet),
+    }
+
+    const { data: updatedProf, error: profErr } = await supabase
+      .from('user_profiles')
+      .update(nextWallets)
+      .eq('id', currentUser.id)
+      .select()
+      .single()
+    if (profErr) throw profErr
+
+    await supabase
+      .from('transactions')
+      .update({ wallet_applied: true })
+      .eq('user_id', currentUser.id)
+      .eq('wallet_applied', false)
+
+    syncProfile(updatedProf)
+    set(state => ({
+      transactions: state.transactions.map(t => ({ ...t, wallet_applied: true })),
+    }))
+    return { profile: updatedProf, ledger }
+  },
+
   deleteTransaction: async (id) => {
     const { data, error } = await supabase.rpc('delete_ledger_entry', { p_tx_id: id })
     if (error) throw error
 
     if (data?.profile) syncProfile(data.profile)
     set(state => ({ transactions: state.transactions.filter(t => t.id !== id) }))
+  },
+
+  bulkImportTransactions: async (rows, applyWallets = false) => {
+    const { data, error } = await supabase.rpc('bulk_import_transactions', {
+      p_rows: rows,
+      p_apply_wallets: Boolean(applyWallets),
+    })
+    if (error) throw error
+    if (data?.profile) syncProfile(data.profile)
+    if (Array.isArray(data?.inserted) && data.inserted.length > 0) {
+      set(state => ({
+        transactions: sortTransactionsDesc([...data.inserted, ...state.transactions]),
+      }))
+    }
+    return data?.inserted || []
   },
 
   settleReimbursement: async (txId, wallet = 'upi') => {
@@ -314,6 +610,55 @@ export const useFinanceStore = create((set, get) => ({
       return { transactions: sortTransactionsDesc(nextTxs) }
     })
     return data
+  },
+
+  // ── Debts / IOU Tracker ────────────────────────────────────
+  recordDebt: async ({ person_name, direction, amount, payment_method, due_date, note, adjust_wallet }) => {
+    const { data, error } = await supabase.rpc('record_debt', {
+      p_person_name: String(person_name || '').trim(),
+      p_direction: direction,
+      p_amount: Math.round(Number(amount) * 100) / 100,
+      p_wallet: payment_method || 'upi',
+      p_due_date: due_date || null,
+      p_note: note ? String(note).trim().slice(0, 200) : null,
+      p_adjust_wallet: Boolean(adjust_wallet),
+    })
+    if (error) throw error
+    if (data?.profile) syncProfile(data.profile)
+    if (data?.debt) {
+      set(state => ({ debts: [data.debt, ...state.debts] }))
+    }
+    return data?.debt
+  },
+
+  repayDebt: async ({ debt_id, amount, payment_method, adjust_wallet }) => {
+    const { data, error } = await supabase.rpc('repay_debt', {
+      p_debt_id: debt_id,
+      p_amount: Math.round(Number(amount) * 100) / 100,
+      p_wallet: payment_method || 'upi',
+      p_adjust_wallet: Boolean(adjust_wallet),
+    })
+    if (error) throw error
+    if (data?.profile) syncProfile(data.profile)
+    if (data?.debt) {
+      set(state => ({
+        debts: state.debts.map(d => (d.id === data.debt.id ? data.debt : d)),
+      }))
+    }
+    return data?.debt
+  },
+
+  deleteDebt: async (id) => {
+    const { error } = await supabase.rpc('delete_debt', { p_debt_id: id })
+    if (error) {
+      if (error.code === 'PGRST202' || /could not find the function/i.test(error.message || '')) {
+        const legacy = await supabase.from('debts').delete().eq('id', id)
+        if (legacy.error) throw legacy.error
+      } else {
+        throw error
+      }
+    }
+    set(state => ({ debts: state.debts.filter(d => d.id !== id) }))
   },
 
   // ── Custom Categories ──────────────────────────────────────

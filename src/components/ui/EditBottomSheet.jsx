@@ -61,21 +61,13 @@ export default function EditBottomSheet({
   }
 
   return (
-    <>
-      {/* Backdrop */}
+    <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="fixed inset-0 z-40"
-        style={{ background: 'rgba(0,0,0,0.45)' }}
-        onClick={onClose}
-      />
-
-      {/* Sheet */}
-      <div
-        className="fixed bottom-0 left-0 right-0 z-50 mx-auto max-w-[430px] rounded-t-3xl slide-up"
-        style={{ background: 'var(--bg)', boxShadow: '0 -8px 40px rgba(0,0,0,0.2)' }}
+        className="modal-panel slide-up"
+        onClick={e => e.stopPropagation()}
       >
         {/* Handle bar */}
-        <div className="flex justify-center pt-3 pb-1">
+        <div className="flex justify-center pt-3 pb-1 sm:hidden">
           <div className="w-10 h-1 rounded-full" style={{ background: 'var(--sub)', opacity: 0.35 }} />
         </div>
 
@@ -146,6 +138,6 @@ export default function EditBottomSheet({
           </div>
         </div>
       </div>
-    </>
+    </div>
   )
 }

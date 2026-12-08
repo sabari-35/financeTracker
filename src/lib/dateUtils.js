@@ -59,6 +59,85 @@ export function getIncomeByMethod(transactions) {
   return inc
 }
 
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100
+}
+
+/**
+ * Computes all-time per-wallet inflows (income + transfers in), outflows (expenses + transfers out),
+ * ledger net, and comparison against stored profile wallet balances.
+ */
+export function getWalletLedgerStats(transactions = [], profile = null) {
+  const makeBucket = (method) => ({
+    method,
+    income: 0,
+    expense: 0,
+    transferIn: 0,
+    transferOut: 0,
+    totalIn: 0,
+    totalOut: 0,
+    ledgerNet: 0,
+    storedBalance: round2(profile?.[`${method}_balance`] || 0),
+    diff: 0,
+    unappliedCount: 0,
+    unappliedExpense: 0,
+    unappliedIncome: 0,
+  })
+
+  const stats = {
+    cash: makeBucket('cash'),
+    upi: makeBucket('upi'),
+    card: makeBucket('card'),
+  }
+
+  for (const t of transactions) {
+    const amt = Number(t.amount || 0)
+    if (!Number.isFinite(amt) || amt <= 0) continue
+
+    const kind = t.entry_kind || 'expense'
+    const from = stats[t.payment_method] ? t.payment_method : 'upi'
+    const unapplied = t.wallet_applied === false
+
+    if (kind === 'income') {
+      stats[from].income += amt
+      if (unapplied) {
+        stats[from].unappliedCount += 1
+        stats[from].unappliedIncome += amt
+      }
+    } else if (kind === 'transfer') {
+      stats[from].transferOut += amt
+      if (unapplied) stats[from].unappliedCount += 1
+      const to = t.to_payment_method
+      if (to && stats[to]) {
+        stats[to].transferIn += amt
+        if (unapplied) stats[to].unappliedCount += 1
+      }
+    } else {
+      stats[from].expense += amt
+      if (unapplied) {
+        stats[from].unappliedCount += 1
+        stats[from].unappliedExpense += amt
+      }
+    }
+  }
+
+  for (const m of ['cash', 'upi', 'card']) {
+    const b = stats[m]
+    b.income = round2(b.income)
+    b.expense = round2(b.expense)
+    b.transferIn = round2(b.transferIn)
+    b.transferOut = round2(b.transferOut)
+    b.totalIn = round2(b.income + b.transferIn)
+    b.totalOut = round2(b.expense + b.transferOut)
+    b.ledgerNet = round2(b.totalIn - b.totalOut)
+    b.unappliedExpense = round2(b.unappliedExpense)
+    b.unappliedIncome = round2(b.unappliedIncome)
+    b.diff = round2(b.storedBalance - b.ledgerNet)
+  }
+
+  return stats
+}
+
 export function formatINR(amount, { signed = false } = {}) {
   const num = Number(amount) || 0
   const formatted = '₹' + Math.abs(num).toLocaleString('en-IN')

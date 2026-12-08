@@ -1,11 +1,18 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
-import { RefreshCw, AlertCircle, PauseCircle, PlayCircle, Trash2, Flame } from 'lucide-react'
+import { RefreshCw, AlertCircle, PauseCircle, PlayCircle, Trash2, Flame, Send, Sparkles, Award } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../store/authStore'
 import { useFinanceStore } from '../store/financeStore'
-import { getAISuggestions } from '../lib/geminiApi'
+import { useThemeStore } from '../store/themeStore'
+import { getAISuggestions, askFinanceCopilot } from '../lib/geminiApi'
 import { parseLocalDate } from '../lib/dateUtils'
+import {
+  computeMonthExpenses,
+  computeMonthStats,
+  compute503020Breakdown,
+  computeAchievements,
+} from '../lib/spendCalc'
 import Header from '../components/layout/Header'
 import BottomNav from '../components/layout/BottomNav'
 import QuickAddModal from '../components/QuickAdd/QuickAddModal'
@@ -44,17 +51,21 @@ function TipCard({ tip, index }) {
 export default function Insights() {
   const user = useAuthStore(state => state.user)
   const profile = useAuthStore(state => state.profile)
+  const privacyMode = useThemeStore(state => state.privacyMode)
+  const fmt = (v) => (privacyMode ? '₹••••' : `₹${Number(v || 0).toLocaleString('en-IN')}`)
   const fetchAll = useFinanceStore(state => state.fetchAll)
   const transactions = useFinanceStore(state => state.transactions)
+  const savingsGoals = useFinanceStore(state => state.savingsGoals)
   const recurringRules = useFinanceStore(state => state.recurringRules)
   const toggleRecurringRule = useFinanceStore(state => state.toggleRecurringRule)
   const deleteRecurringRule = useFinanceStore(state => state.deleteRecurringRule)
-  const getMonthExpenses = useFinanceStore(state => state.getMonthExpenses)
-  const getStats = useFinanceStore(state => state.getStats)
 
   const [showAdd, setShowAdd] = useState(false)
   const [aiTips, setAiTips] = useState([])
   const [aiLoading, setAiLoading] = useState(false)
+  const [copilotQ, setCopilotQ] = useState('')
+  const [copilotA, setCopilotA] = useState('')
+  const [copilotLoading, setCopilotLoading] = useState(false)
   const hasAutoFetchedRef = useRef(false)
   const mountedRef = useRef(true)
 
@@ -123,7 +134,7 @@ export default function Insights() {
       let m = month - i
       let y = year
       if (m <= 0) { m += 12; y -= 1 }
-      const s = getStats(m, y)
+      const s = computeMonthStats(transactions, m, y)
       data.push({
         month: MONTHS[m - 1],
         necessary: Math.round(s.necessary),
@@ -131,9 +142,9 @@ export default function Insights() {
       })
     }
     return data
-  }, [month, year, transactions, getStats])
+  }, [month, year, transactions])
 
-  const monthExpenses = useMemo(() => getMonthExpenses(month, year), [month, year, transactions, getMonthExpenses])
+  const monthExpenses = useMemo(() => computeMonthExpenses(transactions, month, year), [month, year, transactions])
 
   const top3Unnecessary = useMemo(() => {
     const unnecessaryByCategory = {}
@@ -161,10 +172,41 @@ export default function Insights() {
     return Array.from(byKey.values())
   }, [transactions, recurringRules])
 
-  const stats = useMemo(() => getStats(month, year), [month, year, transactions, getStats])
+  const stats = useMemo(() => computeMonthStats(transactions, month, year), [month, year, transactions])
+  const rule503020 = useMemo(() => compute503020Breakdown(transactions, month, year), [month, year, transactions])
+  const badges = useMemo(() => computeAchievements(transactions, savingsGoals, month, year, profile), [month, year, profile, transactions, savingsGoals])
   const dailyAvg = dayOfMonth > 0 ? Math.round(stats.totalSpent / dayOfMonth) : 0
   const projectedMonthEnd = Math.round(dailyAvg * daysInMonth)
   const budget = Number(profile?.monthly_budget || 0)
+
+  const handleAskCopilot = async (e) => {
+    e.preventDefault()
+    if (!copilotQ.trim() || copilotLoading) return
+    setCopilotLoading(true)
+    try {
+      const totalWalletBalance =
+        Number(profile?.cash_balance || 0) +
+        Number(profile?.upi_balance || 0) +
+        Number(profile?.card_balance || 0)
+      const reply = await askFinanceCopilot(copilotQ, {
+        totalSpent: stats.totalSpent,
+        necessary: stats.necessary,
+        unnecessary: stats.unnecessary,
+        totalIncome: stats.totalIncome,
+        score: stats.score,
+        monthlyBudget: budget,
+        dailyAvg,
+        projectedMonthEnd,
+        totalWalletBalance,
+        topUnnecessary: top3Unnecessary.map(([category, d]) => ({ category, amount: d.total })),
+      })
+      setCopilotA(reply)
+    } catch (err) {
+      toast.error(err.message || 'Copilot unavailable')
+    } finally {
+      setCopilotLoading(false)
+    }
+  }
 
   const CustomTooltip = ({ active, payload, label }) => {
     if (!active || !payload?.length) return null
@@ -197,7 +239,7 @@ export default function Insights() {
             ].map(s => (
               <div key={s.label} className="text-center">
                 <div className="text-lg font-bold" style={{ color: s.color }}>
-                  ₹{s.value.toLocaleString('en-IN')}
+                  {fmt(s.value)}
                 </div>
                 <div className="text-[10px]" style={{ color: 'var(--sub)' }}>{s.label}</div>
               </div>
@@ -207,12 +249,90 @@ export default function Insights() {
           <div className="border-t pt-3 flex items-center justify-between text-xs" style={{ borderColor: 'var(--border)' }}>
             <span className="flex items-center gap-1.5" style={{ color: 'var(--sub)' }}>
               <Flame size={14} style={{ color: '#F97316' }} />
-              Burn rate: <strong style={{ color: 'var(--text)' }}>₹{dailyAvg.toLocaleString('en-IN')}/day</strong>
+              Burn rate: <strong style={{ color: 'var(--text)' }}>{fmt(dailyAvg)}/day</strong>
             </span>
             <span style={{ color: budget > 0 && projectedMonthEnd > budget ? '#EF4444' : '#22C55E', fontWeight: 700 }}>
-              Est. ₹{projectedMonthEnd.toLocaleString('en-IN')}
+              Est. {fmt(projectedMonthEnd)}
             </span>
           </div>
+        </div>
+
+        {/* 50 / 30 / 20 Rule Analyzer */}
+        {rule503020.base > 0 && (
+          <div className="neu-card p-4 mb-4">
+            <div className="flex items-center justify-between mb-3">
+              <div className="text-sm font-bold" style={{ color: 'var(--text)' }}>50 / 30 / 20 Rule Health</div>
+              <div className="text-[10px]" style={{ color: 'var(--sub)' }}>Ideal: 50% Needs · 30% Wants · 20% Save</div>
+            </div>
+            {[
+              { label: 'Needs (Target ≤50%)', pct: rule503020.needsPct, target: 50, color: '#22C55E' },
+              { label: 'Wants (Target ≤30%)', pct: rule503020.wantsPct, target: 30, color: '#EF4444' },
+              { label: 'Savings (Target ≥20%)', pct: rule503020.savingsPct, target: 20, color: '#3B82F6' },
+            ].map(bar => (
+              <div key={bar.label} className="mb-2.5 last:mb-0">
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span style={{ color: 'var(--sub)' }}>{bar.label}</span>
+                  <span className="font-bold" style={{ color: bar.color }}>{bar.pct}%</span>
+                </div>
+                <div className="neu-inset p-0.5 rounded-full">
+                  <div
+                    className="h-1.5 rounded-full transition-all duration-700"
+                    style={{ width: `${Math.min(100, bar.pct)}%`, background: bar.color, minWidth: bar.pct > 0 ? 6 : 0 }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Financial Discipline Badges */}
+        <div className="neu-card p-4 mb-4">
+          <div className="text-sm font-bold mb-3 flex items-center gap-2" style={{ color: 'var(--text)' }}>
+            <Award size={16} style={{ color: '#F97316' }} /> Discipline Badges
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {badges.map(b => (
+              <div
+                key={b.id}
+                className="neu-card-sm p-2.5 text-center flex flex-col items-center gap-1"
+                style={{ opacity: b.unlocked ? 1 : 0.4 }}
+              >
+                <span className="text-xl">{b.icon}</span>
+                <span className="text-[10px] font-semibold leading-tight" style={{ color: 'var(--text)' }}>{b.title}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* AI Finance Copilot Q&A */}
+        <div className="neu-card p-4 mb-4">
+          <div className="text-sm font-bold mb-1 flex items-center gap-2" style={{ color: 'var(--text)' }}>
+            <Sparkles size={15} style={{ color: '#F97316' }} /> Ask AI Finance Copilot
+          </div>
+          <div className="text-[11px] mb-3" style={{ color: 'var(--sub)' }}>
+            Ask about affordability, savings pace, or overspending.
+          </div>
+          <form onSubmit={handleAskCopilot} className="flex gap-2 mb-2">
+            <input
+              className="neu-input text-xs py-2.5 flex-1"
+              placeholder='e.g. "Can I afford a ₹5000 purchase?"'
+              value={copilotQ}
+              onChange={e => setCopilotQ(e.target.value)}
+            />
+            <button
+              type="submit"
+              disabled={copilotLoading}
+              className="btn-primary px-3 py-2 rounded-xl"
+              style={{ minHeight: 'unset' }}
+            >
+              <Send size={14} />
+            </button>
+          </form>
+          {copilotA && (
+            <div className="p-3 rounded-xl text-xs leading-relaxed mt-2" style={{ background: 'var(--bg)', color: 'var(--text)' }}>
+              {copilotA}
+            </div>
+          )}
         </div>
 
         {/* Top 3 Unnecessary */}
@@ -222,14 +342,14 @@ export default function Insights() {
               <AlertCircle size={16} className="text-red-400" /> Top Unnecessary Spends
             </div>
             {top3Unnecessary.map(([cat, data], i) => (
-              <div key={cat} className="mb-4 last:mb-0 border-b border-dashed pb-3 last:border-0 last:pb-0" style={{ borderColor: 'var(--shadow-light)' }}>
+              <div key={cat} className="mb-4 last:mb-0 border-b border-dashed pb-3 last:border-0 last:pb-0" style={{ borderColor: 'var(--border)' }}>
                 <div className="flex items-center gap-3 mb-2">
                   <div className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white flex-shrink-0"
                     style={{ background: ['#EF4444','#F97316','#F59E0B'][i] }}>
                     {i + 1}
                   </div>
                   <div className="flex-1 text-sm font-bold" style={{ color: 'var(--text)' }}>{cat}</div>
-                  <div className="text-sm font-bold" style={{ color: '#EF4444' }}>₹{data.total.toLocaleString('en-IN')}</div>
+                  <div className="text-sm font-bold" style={{ color: '#EF4444' }}>{fmt(data.total)}</div>
                 </div>
                 <div className="pl-9 space-y-1.5">
                   {data.txs.map(tx => (
@@ -237,7 +357,7 @@ export default function Insights() {
                       <div className="truncate pr-2" style={{ color: 'var(--sub)' }}>
                         • {tx.note || tx.merchant_name || 'Unnamed'} <span className="opacity-60 text-[10px]">({tx.payment_method?.toUpperCase()})</span>
                       </div>
-                      <div className="font-semibold" style={{ color: '#EF4444', opacity: 0.85 }}>₹{Number(tx.amount).toLocaleString('en-IN')}</div>
+                      <div className="font-semibold" style={{ color: '#EF4444', opacity: 0.85 }}>{fmt(tx.amount)}</div>
                     </div>
                   ))}
                 </div>
@@ -311,7 +431,7 @@ export default function Insights() {
                       </div>
                     </div>
                     <div className="text-sm font-bold mr-1" style={{ color: '#EF4444' }}>
-                      ₹{Number(rule.amount).toLocaleString('en-IN')}
+                      {fmt(rule.amount)}
                     </div>
                     <button
                       onClick={async () => {
@@ -352,7 +472,7 @@ export default function Insights() {
                       </div>
                     </div>
                     <div className="text-sm font-bold" style={{ color: '#EF4444' }}>
-                      ₹{Number(tx.amount).toLocaleString('en-IN')}
+                      {fmt(tx.amount)}
                     </div>
                   </div>
                 ))}

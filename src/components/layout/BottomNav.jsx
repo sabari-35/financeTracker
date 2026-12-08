@@ -17,7 +17,7 @@ export default function BottomNav({ onAddClick }) {
 
   return (
     <nav className="bottom-nav">
-      <div className="flex items-center justify-around px-2 py-2">
+      <div className="flex items-center justify-around px-2 sm:px-6 py-2">
         {TABS.map((tab) => {
           if (tab.isFab) {
             return (

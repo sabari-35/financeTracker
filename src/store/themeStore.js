@@ -1,20 +1,54 @@
 import { create } from 'zustand'
 
-export const useThemeStore = create((set) => ({
-  dark: localStorage.getItem('ft-theme') === 'dark',
-  toggle: () => set(state => {
-    const next = !state.dark
-    localStorage.setItem('ft-theme', next ? 'dark' : 'light')
-    if (next) {
-      document.documentElement.classList.add('dark')
-    } else {
-      document.documentElement.classList.remove('dark')
+let persistProfilePrefs = null
+
+export function registerThemePersistence(fn) {
+  persistProfilePrefs = fn
+}
+
+function applyDarkClass(dark) {
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('dark', Boolean(dark))
+  }
+}
+
+export const useThemeStore = create((set, get) => ({
+  dark: false,
+  privacyMode: false,
+
+  syncFromProfile: (profile) => {
+    if (!profile) return
+    const dark = Boolean(profile.dark_mode)
+    const privacyMode = Boolean(profile.privacy_mode)
+    applyDarkClass(dark)
+    set({ dark, privacyMode })
+  },
+
+  toggle: () => {
+    const next = !get().dark
+    applyDarkClass(next)
+    set({ dark: next })
+    if (persistProfilePrefs) {
+      persistProfilePrefs({ dark_mode: next }).catch(() => {})
     }
-    return { dark: next }
-  }),
+  },
+
+  togglePrivacy: () => {
+    const next = !get().privacyMode
+    set({ privacyMode: next })
+    if (persistProfilePrefs) {
+      persistProfilePrefs({ privacy_mode: next }).catch(() => {})
+    }
+  },
+
+  resetPreferences: () => {
+    applyDarkClass(false)
+    set({ dark: false, privacyMode: false })
+  },
+
   apply: () => {
-    const dark = localStorage.getItem('ft-theme') === 'dark'
-    if (dark) document.documentElement.classList.add('dark')
-    return { dark }
+    const { dark, privacyMode } = get()
+    applyDarkClass(dark)
+    return { dark, privacyMode }
   },
 }))

@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { X, ChevronLeft, AlertTriangle, Lock, Repeat, Camera, Users, ArrowRightLeft } from 'lucide-react'
+import { X, ChevronLeft, AlertTriangle, Lock, Repeat, Camera, Users, ArrowRightLeft, Sparkles } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useAuthStore } from '../../store/authStore'
 import { useFinanceStore } from '../../store/financeStore'
 import { toLocalDateString } from '../../lib/dateUtils'
 import { scanReceiptWithGemini } from '../../lib/geminiApi'
+import { parseNaturalLanguageEntry } from '../../lib/smartParser'
+import { evaluateAndSendBudgetAlerts } from '../../lib/emailService'
 
 const CATEGORIES = [
   { name: 'Food',          icon: '🍕', default_type: 'necessary' },
@@ -32,8 +34,8 @@ const WALLET_KEY      = { cash: 'cash_balance', upi: 'upi_balance', card: 'card_
 
 function BlockedOverlay({ error, onClose }) {
   return (
-    <div className="absolute inset-0 flex items-center justify-center p-5 z-10"
-      style={{ background: 'rgba(0,0,0,0.55)', borderRadius: 'inherit' }}>
+    <div className="fixed inset-0 flex items-center justify-center p-5 z-[70]"
+      style={{ background: 'rgba(0,0,0,0.6)' }}>
       <div className="neu-card p-6 w-full max-w-sm animate-scale-in text-center">
         <div className="text-5xl mb-3">🚫</div>
         <div className="font-bold text-base mb-2" style={{ color: 'var(--text)' }}>
@@ -56,15 +58,17 @@ function BlockedOverlay({ error, onClose }) {
 }
 
 export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
-  const { user, profile } = useAuthStore()
-  const {
-    addTransaction,
-    fetchAll,
-    categories,
-    budgets,
-    getStats,
-    getCategorySpend,
-  } = useFinanceStore()
+  const user = useAuthStore(s => s.user)
+  const profile = useAuthStore(s => s.profile)
+  const addTransaction = useFinanceStore(s => s.addTransaction)
+  const fetchAll = useFinanceStore(s => s.fetchAll)
+  const categories = useFinanceStore(s => s.categories)
+  const budgets = useFinanceStore(s => s.budgets)
+  const transactions = useFinanceStore(s => s.transactions)
+  const getStats = useFinanceStore(s => s.getStats)
+  const getCategorySpend = useFinanceStore(s => s.getCategorySpend)
+
+  const [quickText,        setQuickText]        = useState('')
 
   const [entryKind,        setEntryKind]        = useState(initialKind) // 'expense' | 'income' | 'transfer'
   const [step,             setStep]             = useState(initialKind === 'transfer' ? 2 : 1)
@@ -205,7 +209,9 @@ export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
 
     // 3. Category budget check
     if (selectedCategory) {
-      const catInDb   = dbCategories.find(c => c.name === selectedCategory.name)
+      const catInDb   =
+        (selectedCategory?.id && dbCategories.find(c => c.id === selectedCategory.id)) ||
+        dbCategories.find(c => c.name === selectedCategory.name)
       const catBudget = budgets.find(
         b =>
           ((catInDb?.id && b.category_id === catInDb.id) || b.categories?.name === selectedCategory.name) &&
@@ -281,7 +287,9 @@ export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
     const num = Number(amount)
     let catInDb = null
     if (entryKind === 'expense') {
-      catInDb = dbCategories.find(c => c.name === selectedCategory?.name)
+      catInDb =
+        (selectedCategory?.id && dbCategories.find(c => c.id === selectedCategory.id)) ||
+        dbCategories.find(c => c.name === selectedCategory?.name)
       if (!catInDb?.id) {
         toast.error('Categories are still loading — please try again in a second')
         if (user?.id) fetchAll(user.id, { force: true })
@@ -299,9 +307,22 @@ export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
       }
     }
 
+    // Duplicate guard: warn if identical entry was added in last 2 minutes
+    const twoMinAgo = Date.now() - 2 * 60 * 1000
+    const recentDup = transactions.find(t =>
+      (t.entry_kind || 'expense') === entryKind &&
+      Number(t.amount) === num &&
+      (t.payment_method || 'upi') === payment &&
+      (t.note || '') === (note.trim() || '') &&
+      new Date(t.created_at || 0).getTime() >= twoMinAgo
+    )
+    if (recentDup && !window.confirm('You just logged an identical entry within 2 minutes. Save again anyway?')) {
+      return
+    }
+
     setLoading(true)
     try {
-      await addTransaction({
+      const savedTx = await addTransaction({
         user_id:             user.id,
         category_id:         catInDb?.id || null,
         amount:              num,
@@ -318,6 +339,27 @@ export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
         split_with:          entryKind === 'expense' && isShared ? splitWith : null,
         reimbursable_amount: entryKind === 'expense' && isShared ? Number(reimbursableAmt) : 0,
       })
+
+      // Fire limit/low-wallet Brevo email alerts in background if thresholds crossed
+      if (entryKind === 'expense' || entryKind === 'transfer') {
+        const finState = useFinanceStore.getState()
+        const authState = useAuthStore.getState()
+        evaluateAndSendBudgetAlerts({
+          user: authState.user,
+          profile: authState.profile,
+          transactions: finState.transactions,
+          budgets: finState.budgets,
+          categories: finState.categories,
+          latestTx: savedTx,
+        })
+          .then(res => {
+            if (res?.sentTypes?.length) {
+              toast('Limit alert email sent 📬', { duration: 3000 })
+            }
+          })
+          .catch(err => console.warn('Brevo alert skipped:', err.message))
+      }
+
       toast.success(
         entryKind === 'income'
           ? 'Income credited to wallet! 💰'
@@ -367,13 +409,13 @@ export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center" style={{ background: 'rgba(0,0,0,0.5)' }}>
+    <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="w-full max-w-[430px] rounded-t-3xl fade-in slide-up relative overflow-hidden"
-        style={{ background: 'var(--bg)', maxHeight: '92vh', overflowY: 'auto' }}
+        className="modal-panel fade-in slide-up relative"
+        onClick={e => e.stopPropagation()}
       >
-        {/* Handle bar */}
-        <div className="flex justify-center pt-3 pb-1">
+        {/* Handle bar (mobile bottom sheet cue) */}
+        <div className="flex justify-center pt-3 pb-1 sm:hidden">
           <div className="w-10 h-1 rounded-full" style={{ background: 'var(--sub)', opacity: 0.4 }} />
         </div>
 
@@ -428,9 +470,65 @@ export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
         </div>
 
         <div className="px-5 pb-8">
-          {/* STEP 1 (Expense): Category Grid + Receipt OCR */}
+          {/* STEP 1 (Expense): Smart Quick-Type + Receipt OCR + Category Grid */}
           {step === 1 && entryKind === 'expense' && (
             <div className="animate-fade-in">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const parsed = parseNaturalLanguageEntry(quickText, dbCategories)
+                  if (!parsed) {
+                    toast.error('Try e.g. "280 swiggy upi" or "got 50000 salary upi"')
+                    return
+                  }
+                  if (parsed.entry_kind === 'transfer') {
+                    setEntryKind('transfer')
+                    setAmount(String(parsed.amount))
+                    setPayment(parsed.payment_method)
+                    setToPayment(parsed.to_payment_method)
+                    setNote(parsed.note || '')
+                    setTxDate(parsed.date)
+                    setStep(4)
+                  } else if (parsed.entry_kind === 'income') {
+                    setEntryKind('income')
+                    setIncomeSource(parsed.income_source || 'Other')
+                    setAmount(String(parsed.amount))
+                    setPayment(parsed.payment_method)
+                    setNote(parsed.note || '')
+                    setTxDate(parsed.date)
+                    setStep(4)
+                  } else {
+                    setSelectedCategory(parsed.category)
+                    setAmount(String(parsed.amount))
+                    setType(parsed.type)
+                    setPayment(parsed.payment_method)
+                    setMerchantName(parsed.merchant_name || '')
+                    setNote(parsed.note || '')
+                    setTxDate(parsed.date)
+                    setStep(4)
+                  }
+                  toast.success('Parsed! Review & confirm ⚡')
+                }}
+                className="flex gap-2 mb-3"
+              >
+                <div className="relative flex-1">
+                  <Sparkles size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: '#F97316' }} />
+                  <input
+                    className="neu-input pl-8 py-2.5 text-xs"
+                    placeholder='Quick-type: "280 swiggy upi" or "got 5000 bonus"'
+                    value={quickText}
+                    onChange={e => setQuickText(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="neu-btn px-3 py-2 text-xs font-bold"
+                  style={{ color: '#F97316' }}
+                >
+                  Parse
+                </button>
+              </form>
+
               <input
                 ref={fileInputRef}
                 type="file"
@@ -442,10 +540,10 @@ export default function QuickAddModal({ onClose, initialKind = 'expense' }) {
                 type="button"
                 disabled={scanning}
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full mb-4 py-3 px-4 rounded-2xl neu-btn flex items-center justify-center gap-2 text-xs font-bold"
+                className="w-full mb-4 py-2.5 px-4 rounded-2xl neu-btn flex items-center justify-center gap-2 text-xs font-bold"
                 style={{ color: '#F97316' }}
               >
-                <Camera size={16} />
+                <Camera size={15} />
                 {scanning ? 'Scanning receipt with Gemini AI...' : 'Scan Receipt / UPI Screenshot (AI OCR)'}
               </button>
 
